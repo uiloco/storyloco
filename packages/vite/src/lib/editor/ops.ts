@@ -134,8 +134,8 @@ export class Editor {
 		})
 	}
 
-	/** Moxy, as this person */
-	broker<T>(path: string, body: unknown): Promise<T> {
+	/** Moxy, as this person; without one it rejects, rather than throws, so a caller's `.catch` has it */
+	async broker<T>(path: string, body: unknown): Promise<T> {
 		if (!this.#moxy) throw new EditorError(503, "Not connected to moxy")
 		return ask_moxy<T>(this.#moxy, path, body)
 	}
@@ -267,7 +267,8 @@ type Operation =
 	| { op: "changes"; stories: Array<number> }
 	| { op: "live" }
 	| { op: "versions"; story: number }
-	| { op: "revert"; story: number; version: number }
+	| { op: "version"; story: number; archived: string }
+	| { op: "revert"; story: number; version: number; archived?: string }
 	| ({ op: "comments"; do: string } & Record<string, unknown>)
 	| ({ op: "ai"; do: string } & Record<string, unknown>)
 	| ({ op: "share"; do: string } & Record<string, unknown>)
@@ -461,6 +462,31 @@ type StoryVersion = {
 	/** who saved it, by name */
 	user?: string | null
 	content?: Node
+}
+
+/** A version moxy has kept from before Storyblok's own history begins, without its content */
+type Kept = {
+	id: number
+	created_at: string
+	status: string
+	by: string | null
+	/** what moxy knows it by, to ask for its content */
+	archived: string
+}
+
+/** Where moxy answers for the versions it has kept */
+const HISTORY = "/apps/editor/history"
+
+/** A kept version's content, from moxy */
+async function kept_content(editor: Editor, story: number, archived: unknown) {
+	if (typeof archived !== "string" || archived.length > 64)
+		throw new EditorError(400, "Unknown change")
+	const { content } = await editor.broker<{ content: Node }>(HISTORY, {
+		op: "get",
+		story,
+		archived,
+	})
+	return content
 }
 
 /** One saved version's content, from the story's versions a page at a time */
@@ -1692,22 +1718,45 @@ export async function operate(
 		const { story_versions } = await editor.mapi<{ story_versions: Array<StoryVersion> }>(
 			`/story_versions?${new URLSearchParams({ by_story_id: String(body.story), per_page: "25", show_content: "true" })}`
 		)
+		// Storyblok drops versions after a while, a day on some plans; moxy keeps them, and those go
+		// after Storyblok's own, without their content, which is asked for as each is looked at.
+		// Without a moxy that has them, the history is Storyblok's alone
+		const { versions: kept } = await editor
+			.broker<{ versions: Array<Kept> }>(HISTORY, { op: "list", story: body.story })
+			.catch(() => ({ versions: [] as Array<Kept> }))
+		const own = new Set(story_versions.map((version) => version.id))
+		const oldest = story_versions.at(-1)?.created_at ?? ""
 		return {
-			versions: story_versions.map(({ id, created_at, status, user, content }) => ({
-				id,
-				created_at,
-				status,
-				by: typeof user === "string" ? user : null,
-				content: content ?? null,
-			})),
+			versions: [
+				...story_versions.map(({ id, created_at, status, user, content }) => ({
+					id,
+					created_at,
+					status,
+					by: typeof user === "string" ? user : null,
+					content: content ?? null,
+				})),
+				...kept
+					.filter((version) => !own.has(version.id) && (!oldest || version.created_at < oldest))
+					.map((version) => ({ ...version, content: null })),
+			],
 		}
+	}
+
+	if (body.op === "version") {
+		// one kept version's content, as Page history comes to it
+		if (!id(body.story)) throw new EditorError(400, "Unknown change")
+		return { content: await kept_content(editor, body.story, body.archived) }
 	}
 
 	if (body.op === "revert") {
 		// back to an earlier version, as a draft; undone by going back to the version it replaced
-		if (!id(body.version)) throw new EditorError(400, "Unknown change")
+		// a kept version is known by its name with moxy; one recovered from a backup has no Storyblok id
+		const { version, archived } = body
+		if (archived === undefined && !id(version)) throw new EditorError(400, "Unknown change")
 		const [content, latest] = await Promise.all([
-			version_content(editor, body.story, body.version),
+			archived === undefined && id(version)
+				? version_content(editor, body.story, version)
+				: kept_content(editor, body.story, archived),
 			editor
 				.mapi<{ story_versions: Array<StoryVersion> }>(
 					`/story_versions?${new URLSearchParams({ by_story_id: String(body.story), per_page: "1" })}`

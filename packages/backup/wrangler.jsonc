@@ -13,6 +13,7 @@
 		"producers": [{ "binding": "QUEUE", "queue": "storyblok-backups" }],
 		"consumers": [{ "queue": "storyblok-backups", "max_batch_size": 1, "max_retries": 2 }]
 	},
-	"limits": { "cpu_ms": 300000 },
+	// subrequests: recovering a space's earlier versions from its backups is one R2 write per story each time it changed
+	"limits": { "cpu_ms": 300000, "subrequests": 100000 },
 	"observability": { "enabled": true }
 }

@@ -523,7 +523,10 @@ fields up. With edit mode on (the badge's switch, or **E**):
   to do: make a new page, ask someone to review this one, or preview it at phone or tablet size.
 - **History** goes back through the page's saves on a timeline, the page showing itself as it
   was at each one, and restores any of them as the draft (with Undo). Pages that `connect()`
-  their story show it in place; others list what restoring would change.
+  their story show it in place; others list what restoring would change. It goes back past
+  where Storyblok's own history ends, a day on some plans: the backup worker
+  (`packages/backup`) sweeps each space's versions into its bucket every hour, and moxy
+  reads them back.
 - **Compare with live** (⌘K, or from Publish) flips the page between the draft and what
   visitors see now, scrolled to the same place (**L**), with the blocks that aren't live yet
   marked on the draft.
