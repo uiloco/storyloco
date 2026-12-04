@@ -14,7 +14,10 @@
 		created_at: string
 		status: string
 		by: string | null
+		/** null for a version kept from before Storyblok's history begins, until it's looked at */
 		content: unknown
+		/** what a kept version's content is asked for by */
+		archived?: string
 	}
 
 	let { label, close }: { label: (name: string) => string; close: () => void } = $props()
@@ -24,6 +27,8 @@
 	let problem = $state<string | null>(null)
 	/** A version the site's code couldn't show, like one saved before a template changed */
 	let unshowable = $state<number | null>(null)
+	/** Whether a kept version's content couldn't be fetched just now */
+	let unfetched = $state(false)
 	let busy = $state(false)
 	/** Whether the page can show a version in place, which needs its story connected */
 	let in_place = $state(true)
@@ -59,6 +64,8 @@
 	const diffs = new Map<number, Array<Difference>>()
 	const changes = $derived.by<Array<Difference>>(() => {
 		if (!versions || !resting) return []
+		// a kept version's differences wait for its content, which `content_at` brings
+		if (versions[resting].content == null) return []
 		let found = diffs.get(resting)
 		if (!found)
 			diffs.set(resting, (found = differences(versions[0].content, versions[resting].content)))
@@ -143,6 +150,7 @@
 	function go(next: number, quick = false) {
 		if (!versions || leaving || restored) return
 		unshowable = null
+		unfetched = false
 		next = Math.max(0, Math.min(last, next))
 		if (next === index) return
 		heading = next > index ? -1 : 1
@@ -172,8 +180,21 @@
 		if (old) await frame()
 		if (old && !back) view.style.opacity = "0"
 		const anchor = top_block()
+		const from = shown
 		shown = index
-		in_place = await show(shown ? versions[shown].content : null)
+		const content = shown ? await content_at(shown) : null
+		if (shown && content == null && versions[shown].archived) {
+			// a kept version that couldn't be fetched: back to now, and say so. The window still shows
+			// what it did, so coming back to this version asks again
+			shown = from
+			old?.remove()
+			view.style.opacity = ""
+			moving = false
+			go(0, true)
+			unfetched = true
+			return
+		}
+		in_place = await show(content)
 		hold(anchor)
 		// the card's details follow once a scrub rests, rather than blinking at every version it passes
 		clearTimeout(rest)
@@ -182,6 +203,32 @@
 		if (old) await pass(old, back, steps)
 		moving = false
 		travel(true)
+	}
+
+	/** Kept versions' content, asked for once each */
+	const fetched = new Map<number, Promise<unknown>>()
+	/** The content of the version at `i`; a kept one's is fetched as the page first comes to it */
+	async function content_at(i: number) {
+		const version = versions?.[i]
+		const story = editor.story
+		if (!version || version.content != null || !version.archived || !story) return version?.content
+		let asking = fetched.get(version.id)
+		if (!asking) {
+			asking = call<{ content: unknown }>({
+				op: "version",
+				story: story.id,
+				archived: version.archived,
+			}).then((reply) => reply.content)
+			fetched.set(version.id, asking)
+		}
+		const content = await asking.catch(() => {
+			fetched.delete(version.id)
+			return null
+		})
+		// kept with the version, so its differences from now can be worked out
+		if (content != null && versions)
+			versions = versions.map((v) => (v.id === version.id ? { ...v, content } : v))
+		return content
 	}
 
 	const frame = () => new Promise((done) => requestAnimationFrame(() => done(undefined)))
@@ -571,7 +618,12 @@
 		const story = editor.story
 		if (!story || !chosen || !index) return
 		busy = true
-		const ok = await send({ op: "revert", story: story.id, version: chosen.id })
+		const ok = await send({
+			op: "revert",
+			story: story.id,
+			version: chosen.id,
+			archived: chosen.archived,
+		})
 		busy = false
 		if (!ok) return (problem = editor.problem ?? "Couldn’t restore it")
 		restored = true
@@ -791,6 +843,9 @@
 					A save the page couldn’t show with its code as it is now, likely from before a block
 					changed. It can still be restored.
 				</p>
+			{/if}
+			{#if unfetched}
+				<p class="problem" role="status">That save couldn’t be fetched just now. Try it again.</p>
 			{/if}
 			<p class="title">
 				{index ? `${day_of(chosen.created_at)}, ${time_of(chosen.created_at)}` : "Now"}

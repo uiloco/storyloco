@@ -1031,13 +1031,24 @@ export const history = {
 export async function discard(): Promise<"done" | "far" | "failed"> {
 	const story = editor.story
 	if (!story) return "failed"
-	const { versions } = await call<{ versions: Array<{ id: number; status: string }> }>({
+	const { versions } = await call<{
+		versions: Array<{ id: number; status: string; archived?: string }>
+	}>({
 		op: "versions",
 		story: story.id,
 	}).catch(() => ({ versions: [] }))
 	const live = versions.find((version) => version.status === "published")
-	if (!live) return "far"
-	return (await send({ op: "revert", story: story.id, version: live.id })) ? "done" : "failed"
+	// one recovered from a nightly backup (no Storyblok id, so a negative one) only says the story was
+	// live as of that night: a later publish may have gone unkept, so it can't be taken for what's live
+	if (!live || live.id < 0) return "far"
+	return (await send({
+		op: "revert",
+		story: story.id,
+		version: live.id,
+		archived: live.archived,
+	}))
+		? "done"
+		: "failed"
 }
 
 /** Whether there's anything Publish would send live: the page's own story, or one edited from it */

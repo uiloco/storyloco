@@ -187,11 +187,15 @@ describe("editor schemas", () => {
 		const put = (value: unknown) => normalise(field, value, undefined, resolve)
 		expect(
 			await put({ type: "email", email: "a@b.test", subject: "Hi", body: "One\nTwo" })
-		).toMatchObject({ url: "mailto:a@b.test?subject=Hi&body=One%0D%0ATwo" })
+		).toMatchObject({
+			url: "mailto:a@b.test?subject=Hi&body=One%0D%0ATwo",
+		})
 		expect(await put({ type: "email", email: "" })).toMatchObject({ url: undefined })
 		expect(
 			await put({ type: "external", url: "https://x.test", rel: "nofollow noopener" })
-		).toMatchObject({ rel: "noopener nofollow" })
+		).toMatchObject({
+			rel: "noopener nofollow",
+		})
 		expect(await put({ type: "external", url: "https://x.test", rel: "" })).toMatchObject({
 			rel: undefined,
 		})
@@ -211,7 +215,11 @@ describe("editor schemas", () => {
 		// switched to a form, with none picked yet
 		expect(
 			await put({ type: "form", text: "Ask" }, { type: "external", url: "https://x.test" })
-		).toEqual({ type: "form", text: "Ask", target: undefined })
+		).toEqual({
+			type: "form",
+			text: "Ask",
+			target: undefined,
+		})
 		// picked: its name and portal from HubSpot, whatever the page said they were
 		expect(
 			await put({ type: "form", text: "Ask", form: { id: "f1", name: "Forged" } })
@@ -495,5 +503,82 @@ describe("the story a link goes to", () => {
 			"about",
 			"about/",
 		])
+	})
+})
+
+describe("a story's history, past where Storyblok's ends", () => {
+	const now = { id: 30, created_at: "2026-12-04T13:45:00.000Z", status: "published", user: "Dan" }
+	const kept = [
+		// Storyblok still has this one, so it isn't listed twice
+		{ id: 30, created_at: now.created_at, status: "published", by: "Dan", archived: "a-30" },
+		{
+			id: 20,
+			created_at: "2026-12-02T13:17:00.000Z",
+			status: "draft",
+			by: "Dan",
+			archived: "a-20",
+		},
+		// recovered from a backup, which has no Storyblok id
+		{ id: -5, created_at: "2026-11-10T16:09:00.000Z", status: "draft", by: null, archived: "a-b" },
+	]
+	const saves: Array<unknown> = []
+	const asked: Array<unknown> = []
+	const editor = (moxy = true) =>
+		({
+			mapi: async (path: string, init?: { method?: string; body?: unknown }) => {
+				if (init?.method === "PUT") return void saves.push(init.body)
+				if (path.startsWith("/story_versions"))
+					return { story_versions: [{ ...now, content: { title: "Now" } }] }
+				return { story: { name: "Team", content: { title: "Now" } } }
+			},
+			broker: async (path: string, body: { op: string; archived?: string }) => {
+				if (!moxy) throw new EditorError(503, "Not connected to moxy")
+				asked.push([path, body])
+				if (body.op === "list") return { versions: kept }
+				return { content: { title: `As at ${body.archived}` } }
+			},
+		}) as never
+	const site = { moxy: "", origin: "" }
+
+	test("kept versions follow Storyblok's own, without content until asked for", async () => {
+		const { operate } = await import("./ops.js")
+		const { versions } = (await operate(editor(), { op: "versions", story: 7 }, site)) as {
+			versions: Array<Record<string, unknown>>
+		}
+		expect(versions.map((version) => [version.id, version.archived, version.content])).toEqual([
+			[30, undefined, { title: "Now" }],
+			[20, "a-20", null],
+			[-5, "a-b", null],
+		])
+		expect(await operate(editor(), { op: "version", story: 7, archived: "a-20" }, site)).toEqual({
+			content: { title: "As at a-20" },
+		})
+		expect(asked.at(-1)).toEqual([
+			"/apps/editor/history",
+			{ op: "get", story: 7, archived: "a-20" },
+		])
+	})
+
+	test("without moxy the history is Storyblok's alone", async () => {
+		const { operate } = await import("./ops.js")
+		const { versions } = (await operate(editor(false), { op: "versions", story: 7 }, site)) as {
+			versions: Array<{ id: number }>
+		}
+		expect(versions.map((version) => version.id)).toEqual([30])
+	})
+
+	test("a kept version is restored as the draft, and undone back to the latest", async () => {
+		const { operate } = await import("./ops.js")
+		const reply = await operate(
+			editor(),
+			{ op: "revert", story: 7, version: -5, archived: "a-b" },
+			site
+		)
+		expect(saves.at(-1)).toEqual({ story: { name: "Team", content: { title: "As at a-b" } } })
+		expect(reply).toEqual({ ok: true, undo: { op: "revert", story: 7, version: 30 } })
+		// a version with neither a Storyblok id nor a name with moxy is refused
+		expect(operate(editor(), { op: "revert", story: 7, version: -5 }, site)).rejects.toThrow(
+			"Unknown change"
+		)
 	})
 })
