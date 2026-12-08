@@ -1,5 +1,5 @@
 import { StoryblokClient } from "../../lib/storyblok.svelte.js"
-import type { ISbStoryData } from "@storyblok/svelte"
+import type { ISbStoryData } from "storyblok-js-client"
 
 // A story to try in-place editing on: run with DEMO_STORYBLOK_TOKEN set to a space's preview token, and the
 // Site Editor extension installed in that space

@@ -1,8 +1,13 @@
 import { getRequestEvent } from "$app/server"
 import { error } from "@sveltejs/kit"
 import { content_read, uncached as keep_out } from "./cache.js"
-import type { ISbStoriesParams, ISbStoryParams } from "@storyblok/svelte"
-import type { ISbLink, ISbLinks, ISbLinksParams } from "storyblok-js-client"
+import type {
+	ISbLink,
+	ISbLinks,
+	ISbLinksParams,
+	ISbStoriesParams,
+	ISbStoryParams,
+} from "storyblok-js-client"
 import {
 	type Content,
 	type ContentFor,

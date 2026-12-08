@@ -1,7 +1,7 @@
 import type { Attachment } from "svelte/attachments"
 import { tick } from "svelte"
 import { createSubscriber } from "svelte/reactivity"
-import type { ISbStoryData } from "@storyblok/svelte"
+import type { ISbStoryData } from "storyblok-js-client"
 import type { EditorUser } from "./server.js"
 import {
 	copy_blok,
