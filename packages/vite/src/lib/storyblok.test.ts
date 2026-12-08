@@ -1,6 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { isHttpError } from "@sveltejs/kit"
-import { handle_error, href, link_attrs, richtext, StoryblokClient } from "./storyblok.svelte.js"
+import {
+	editable,
+	handle_error,
+	href,
+	link_attrs,
+	richtext,
+	StoryblokClient,
+} from "./storyblok.svelte.js"
 
 /** The HttpError `handle_error` throws, so its status and body can be checked */
 function thrown(fn: () => void) {
@@ -189,6 +196,47 @@ describe("cache version", () => {
 		}
 		expect(asked[1]).toBe("111")
 		expect(asked[2]).not.toBe("111")
+	})
+})
+
+describe("api", () => {
+	test("each client reads with its own token", async () => {
+		const tokens: Array<string | null> = []
+		const read = (async (url: string) => {
+			tokens.push(new URL(url).searchParams.get("token"))
+			return Response.json({ story: {}, cv: 1 })
+		}) as unknown as typeof fetch
+		const first = new StoryblokClient({ token: "first", api: { fetch: read } })
+		const second = new StoryblokClient({ token: "second", api: { fetch: read } })
+
+		await first.get("cdn/stories/a", { version: "published" })
+		await second.get("cdn/stories/a", { version: "published" })
+
+		expect(tokens).toEqual(["first", "second"])
+	})
+})
+
+describe("editable", () => {
+	const node = () => {
+		const set: Record<string, string> = {}
+		const el = { setAttribute: (name: string, value: string) => (set[name] = value) }
+		return { el: el as unknown as HTMLElement, set }
+	}
+	const _editable = `<!--#storyblok#{"name":"hero","space":"1","uid":"abc","id":"42"}-->`
+
+	test("a draft blok's element is marked for the visual editor", () => {
+		const { el, set } = node()
+		editable(el, { _editable })
+		expect(set["data-blok-uid"]).toBe("42-abc")
+		expect(JSON.parse(set["data-blok-c"]!)).toMatchObject({ name: "hero", uid: "abc" })
+	})
+
+	test("a published blok's is left alone, until an update brings a draft", () => {
+		const { el, set } = node()
+		const action = editable(el, {})
+		expect(set).toEqual({})
+		action.update({ _editable })
+		expect(set["data-blok-uid"]).toBe("42-abc")
 	})
 })
 

@@ -18,6 +18,4 @@ export default defineConfig({
 		schema(),
 		redirects({ datasource: "301s" }),
 	],
-	// its dist imports a file without an extension, which only works bundled
-	ssr: { noExternal: ["@storyblok/svelte"] },
 })

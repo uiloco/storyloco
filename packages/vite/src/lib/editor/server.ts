@@ -195,7 +195,7 @@ const handle_for = (moxy: string, op: "open" | "redeem", token: string, origin: 
 	ask_moxy<{ handle: string }>({ url: moxy }, "/apps/editor/guest", { op, token, origin }).catch(
 		() => null
 	)
-/** A sign-in that lands in edit mode, as ⌘⇧E does, from one of `editor`'s `entry` ways in */
+/** Set as a sign-in begins, so the page it comes back to lands in edit mode, once */
 const EDIT_ON = "sl_edit_on"
 /** `admin`, `/admin/` and `/admin` alike */
 const trim = (path: string) => "/" + path.replace(/^\/+|\/+$/g, "")
@@ -244,6 +244,9 @@ async function route(
 			await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))
 		)
 		cookies.set(VERIFIER, verifier, { ...cookie, path: PREFIX, maxAge: 600 })
+		// signing in is asking to edit, whichever way it began (the bar's Edit, ⌘⇧E or an `entry`), so
+		// the page it comes back to lands in edit mode; a later visit starts as that browser left it
+		cookies.set(EDIT_ON, "1", { ...cookie, maxAge: 600 })
 		const start = new URL(`${moxy}/apps/editor/start`)
 		start.search = new URLSearchParams({
 			space: await own_space(space),

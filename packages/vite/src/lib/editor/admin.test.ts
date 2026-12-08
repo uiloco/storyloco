@@ -4,8 +4,12 @@ import { editor } from "./server.js"
 const handle = editor({ moxy: "https://moxy.test", space: "1" })
 
 /** A visitor's GET, which the site answers with `status` */
-async function visit(path: string, status: number, through = handle) {
-	const jar = new Map<string, string>()
+async function visit(
+	path: string,
+	status: number,
+	through = handle,
+	jar = new Map<string, string>()
+) {
 	const event = {
 		url: new URL(`https://site.test${path}`),
 		request: new Request(`https://site.test${path}`, { headers: { accept: "text/html" } }),
@@ -35,6 +39,14 @@ test("/admin, where the site has no page, signs in to the home page in edit mode
 	expect(response.status).toBe(303)
 	expect(response.headers.get("location")).toBe("/__storyloco/signin?return=%2F")
 	expect(response.headers.get("set-cookie")).toStartWith("sl_edit_on=1")
+})
+
+test("signing in from the bar's Edit comes back in edit mode too", async () => {
+	const jar = new Map<string, string>()
+	const response = await visit("/__storyloco/signin?return=%2Fabout", 200, handle, jar)
+	expect(response.status).toBe(303)
+	expect(response.headers.get("location")).toStartWith("https://moxy.test/apps/editor/start?")
+	expect(jar.get("sl_edit_on")).toBe("1")
 })
 
 test("/a, as short, does the same", async () => {

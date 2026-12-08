@@ -27,7 +27,7 @@ A collection of slick Storyblok field plugins built with Svelte 5, TypeScript, a
 ### Storyblok Client
 
 - **🎯 StoryblokClient** - Reactive wrapper for Storyblok with Svelte 5 integration
-- **🔧 Utilities** - `attrs` for wiring a block to the visual editor, plus re-exported `editable`, `Block`, and `richtext` functions
+- **🔧 Utilities** - `attrs` for wiring a block to the visual editor, plus `Block`, `editable`, and `richtext`
 
 ### Shared Components
 
@@ -43,6 +43,13 @@ A comprehensive UI component library built with:
 ```bash
 bun add storyloco
 ```
+
+The client reads through `storyblok-js-client` (a peer, at 7), renders rich text with
+`@storyblok/richtext` and listens to the visual editor through `@storyblok/live-preview`, both of
+which come with it. `@storyblok/svelte` isn't needed: `StoryblokClient`, `Block`, `attrs` and
+`richtext` cover what a site used it for. A site that has it anyway needs version 8, whose
+`onStoryblokEditorEvent` then shares the one bridge with `client.connect()`. Version 7's
+`StoryblokComponent` and `useStoryblokApi` no longer see what the client registered.
 
 ## 🎯 Usage
 
@@ -182,7 +189,7 @@ API methods await it, so you never call it on the server. `components` takes the
 `import.meta.glob`: Vite has to see the literal pattern to rewrite it, so the glob has to stay
 at your call site rather than move into the client.
 
-`api` goes to the SDK as its `apiOptions`. To keep the token off the browser, read through a
+`api` goes to `storyblok-js-client` as its config. To keep the token off the browser, read through a
 proxy of your own that adds it, and give the client a stand-in:
 
 ```typescript
@@ -231,6 +238,9 @@ export const client = new StoryblokClient({
 	<Block {blok} />
 {/each}
 ```
+
+`Block` renders a blok through the component the client registered under its `component` name,
+passing it as `blok` beside any other props.
 
 #### 3. Create your component structure
 
@@ -283,7 +293,7 @@ place rather than repeating them in every block:
 // }
 ```
 
-`editable` is still exported for anything `attrs` doesn't cover.
+`editable` is still exported for anything `attrs` doesn't cover, as an action: `use:editable={blok}`.
 
 **Images:** `image(asset, attrs?, options?)` gives an `<img>` everything it needs for a Storyblok
 asset, resized by Storyblok's image service. Spread it:

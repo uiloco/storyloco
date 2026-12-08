@@ -1,20 +1,12 @@
-import {
-	storyblokInit,
-	apiPlugin,
-	renderRichText,
-	useStoryblokBridge,
-	StoryblokComponent as Block,
-	storyblokEditable as editable,
-	useStoryblokApi,
-	type ISbConfig,
-	type ISbStoryData,
-	type SbBlokData,
-} from "@storyblok/svelte"
+import { onStoryblokEditorEvent, storyblokEditable } from "@storyblok/live-preview"
+import { renderRichText } from "@storyblok/richtext"
+import Api, { type ISbConfig, type ISbStoryData } from "storyblok-js-client"
 import type { Component } from "svelte"
 import { SvelteMap } from "svelte/reactivity"
 import { createAttachmentKey as attach } from "svelte/attachments"
 import { error } from "@sveltejs/kit"
 import { in_place, track } from "./editor/client.js"
+import Block from "./block.svelte"
 
 /**
  * Wrapper interface for storyblok stories with reactive state management
@@ -46,7 +38,7 @@ type Import<T = unknown> = () => Promise<T>
 export interface ClientOptions {
 	/** Your Storyblok access token */
 	token: string
-	/** Passed to the SDK as `apiOptions`, e.g. `{ endpoint }` to read through a proxy */
+	/** Passed to `storyblok-js-client`, e.g. `{ endpoint }` to read through a proxy */
 	api?: ISbConfig
 	/**
 	 * The block and template components to register.
@@ -84,7 +76,7 @@ const default_error: ErrorBody = (status) =>
 export const RECHECK = 5_000
 
 /** Type alias for the storyblok api instance */
-type API = ReturnType<typeof useStoryblokApi>
+type API = Api
 
 /**
  * Main Storyblok client class that handles component registration, API calls, and story bridging
@@ -133,15 +125,17 @@ export class StoryblokClient {
 	get token(): string {
 		return this.#access_token
 	}
-	/** Passed to the SDK as `apiOptions` */
+	/** Passed to `storyblok-js-client` */
 	#api_options: ISbConfig
+	/** This client's own `storyblok-js-client`, made by `init` */
+	#client: API | undefined
 	/** Map of component import functions */
 	#component_imports: Record<string, Import>
 
 	/** Every API method below goes through here, so callers never `await init()` first. */
 	async #api(): Promise<API> {
 		await this.init()
-		const api = useStoryblokApi()
+		const api = this.#client!
 		// the SDK pins every read to the first cache version it saw, so a warm server never saw a
 		// publish. Forgotten here rather than by a publish webhook, which reaches only one server
 		if (Date.now() - this.#checked > RECHECK) {
@@ -228,16 +222,14 @@ export class StoryblokClient {
 			}
 		}
 
-		// Initialize the Storyblok SDK
-		storyblokInit({
-			accessToken: this.#access_token,
-			apiOptions: this.#api_options,
-			use: [apiPlugin],
-			components: Object.fromEntries(this.components),
+		// `Block` renders from `components`; the API client is this client's own
+		this.#client = new Api({
+			...this.#api_options,
+			accessToken: this.#api_options.accessToken || this.#access_token,
 		})
 	}
 
-	/** Storyblok editable function for making content editable in preview mode */
+	/** The `editable` action, for making content editable in preview mode */
 	editable = editable
 
 	/**
@@ -269,17 +261,39 @@ export class StoryblokClient {
 		$effect(() => {
 			if (!current) return
 
-			useStoryblokBridge(current.id, (updated) => (story = updated as T), {
-				resolveLinks: "url",
-				resolveRelations: this.relations,
-			})
+			// the Visual Editor sends every story it has open, so only this one's edits are taken
+			const off = onStoryblokEditorEvent(
+				(updated) => {
+					if (updated.id === current.id) story = updated as unknown as T
+				},
+				{ resolveLinks: "url", resolveRelations: this.relations, onChange: refresh }
+			)
 
 			// the edit bar shows this story's status and links while its page is open
-			return track(view)
+			const untrack = track(view)
+
+			return () => {
+				off()
+				untrack()
+			}
 		})
 
 		return view
 	}
+}
+
+/**
+ * A save or publish in the Visual Editor: the page's data is read again in place, where the bridge
+ * would otherwise reload the whole preview. `refreshAll` on SvelteKit 3, `invalidateAll` on 2, and
+ * the reload after all if neither can be reached
+ */
+function refresh() {
+	import("$app/navigation")
+		.then((navigation) => {
+			const kit = navigation as typeof navigation & { refreshAll?: () => Promise<void> }
+			return (kit.refreshAll ?? navigation.invalidateAll)()
+		})
+		.catch(() => window.location.reload())
 }
 
 /** The Storyblok content version to read. `event.locals.version` from `storyloco/hooks`. */
@@ -498,8 +512,7 @@ interface BlokFields {
 export function attrs<T extends BlokFields>(blok: T & { _uid?: string; _editable?: string }) {
 	return {
 		[attach()](node: HTMLElement) {
-			// SbBlokData is nominal ceremony here — editable only reads `_editable`.
-			editable(node, blok as unknown as SbBlokData)
+			editable(node, blok)
 		},
 		// in-place editing for someone signed in through the `editor` hook; nothing otherwise
 		[attach()]: in_place(blok),
@@ -523,8 +536,26 @@ export function attrs<T extends BlokFields>(blok: T & { _uid?: string; _editable
 // 	return { ...attrs(blok), style }
 // }
 
-/** Re-export commonly used Storyblok utilities */
-export { editable, Block }
+/**
+ * A Svelte action that marks a block's root element for the visual editor:
+ * `<section use:editable={blok}>`. Storyblok's own `storyblokEditable` returns the attributes
+ * instead, to spread; this sets them, and `attrs` is the one to prefer over either.
+ */
+export function editable(node: HTMLElement, blok?: { _editable?: string }) {
+	const mark = (blok?: { _editable?: string }) => {
+		for (const [name, value] of Object.entries(storyblokEditable(blok))) {
+			if (value) node.setAttribute(name, value)
+		}
+	}
+	mark(blok)
+	return { update: mark }
+}
+
+/**
+ * Renders a blok through the component the client registered for its `component`, which gets it
+ * as `blok` beside any other props: `<Block {blok} />`.
+ */
+export { Block }
 
 /** Storyblok image attributes: see `image.ts` */
 export { image, type Asset } from "./image.js"
