@@ -212,6 +212,9 @@ header on the response before returning it. To build it elsewhere, `storyloco/si
 parts: `sitemap_entries(stories, options)` for the `{ path, lastmod }` list, `sitemap_xml(entries,
 origin)` for its XML, and `sitemap(stories, options)` for both.
 
+One sitemap holds up to 50,000 URLs, as the protocol allows; a site with more needs a sitemap index
+of its own.
+
 ### Write Currency Values
 
 Map spreadsheet cells or plain numbers to the currency field's stored shape, e.g. for a Management API import:

@@ -114,6 +114,15 @@ describe("sitemap_entries", () => {
 		])
 	})
 
+	test("paths are listed as the page's canonical has them, so one page is listed once", () => {
+		const stories = [story("home"), story("products/items/heater", { component: "product" })]
+		const entries = paths(stories, {
+			path: (s) => (s.full_slug === "home" ? "/" : "/products/heater/?ref=x"),
+			paths: ["/products/", "/products"],
+		})
+		expect(entries).toEqual(["/", "/products", "/products/heater"])
+	})
+
 	test("another homepage slug", () => {
 		expect(paths([story("start"), story("home")], { home: "start" })).toEqual(["/", "/home"])
 	})

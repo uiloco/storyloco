@@ -238,6 +238,9 @@ describe("robots", () => {
 		expect(noindex("nofollow")).toBe("noindex, nofollow")
 		expect(noindex("nofollow, noindex")).toBe("noindex, nofollow")
 		expect(noindex(" NOINDEX ,nofollow")).toBe("noindex, nofollow")
+		// `index` and `all` would contradict it
+		expect(noindex("index, follow")).toBe("noindex, follow")
+		expect(noindex("all")).toBe("noindex")
 	})
 })
 
@@ -258,6 +261,11 @@ describe("canonical_url", () => {
 		expect(canonical_url(site, "/other", ` ${main}/#top `)).toBe(main)
 		expect(canonical_url(site, "/other", "/")).toBe(`${site}/`)
 		expect(canonical_url(site, "/other", "/search?q=x")).toBe(`${site}/search?q=x`)
+	})
+
+	test("a path that looks like another host stays on the site", () => {
+		expect(canonical_url(site, "//evil.com/x")).toBe(`${site}/evil.com/x`)
+		expect(canonical_url(site, "/\\evil.com/x")).toBe(`${site}/evil.com/x`)
 	})
 
 	test("another site's address is left as it is", () => {

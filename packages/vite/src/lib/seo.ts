@@ -212,21 +212,26 @@ export function noindex(directives?: string): string {
 	const rest = (directives ?? "")
 		.split(",")
 		.map((directive) => directive.trim())
-		.filter((directive) => directive && directive.toLowerCase() !== "noindex")
+		// `index` and `all` contradict `noindex`; `all`'s `follow` is the default anyway
+		.filter(
+			(directive) => directive && !["noindex", "index", "all"].includes(directive.toLowerCase())
+		)
 	return ["noindex", ...rest].join(", ")
 }
 
 /**
  * The page's canonical URL: the SEO field's `canonical` when it's a usable `http(s)` address
- * (a path is resolved against `origin`), otherwise `origin` and `pathname`. A query string is
- * never part of it, so `?sort=price` and `?page=2` point at the page itself.
+ * (a path is resolved against `origin`), otherwise `origin` and `pathname`. The page's own query
+ * string is dropped, so `?sort=price` and `?page=2` point at the page itself; an override keeps
+ * whatever it was given.
  *
  * An address on the site is tidied to the one it answers on, without a fragment or a trailing
  * slash, so a canonical typed as `/products/` doesn't point at a redirect. `canonical_url(origin,
  * path)` is the page's own canonical, to tell whether the field points somewhere else.
  */
 export function canonical_url(origin: string, pathname: string, canonical?: string | null): string {
-	const own = new URL(pathname, origin)
+	// a path of `//host/...` would otherwise resolve to another site
+	const own = new URL(pathname.replace(/^[/\\]+/, "/"), origin)
 	own.search = ""
 	own.hash = ""
 	const override = typeof canonical === "string" && canonical.trim() ? canonical.trim() : undefined

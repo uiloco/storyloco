@@ -62,12 +62,17 @@ export function sitemap_entries<S extends SitemapStory>(
 	const { origin, exclude = [], paths = [], home = "home" } = options
 	const path_of = options.path ?? ((story: S) => story_path(story.full_slug, home))
 	const seo_of = options.seo ?? default_seo
-	const entries = new Map<string, SitemapEntry>(paths.map((path) => [path, { path }]))
+	// the path the page answers on: no query, fragment or trailing slash, as its canonical has it
+	const tidy = (path: string) => new URL(canonical_url(origin, path)).pathname
+	const entries = new Map<string, SitemapEntry>(
+		paths.map((path) => [tidy(path), { path: tidy(path) }])
+	)
 
 	for (const story of stories) {
 		if (exclude.includes(story.content.component ?? "")) continue
-		const path = path_of(story)
-		if (path === null || (options.include && !options.include(story))) continue
+		const own = path_of(story)
+		if (own === null || (options.include && !options.include(story))) continue
+		const path = tidy(own)
 		const seo = seo_of(story)
 		if (seo?.noindex === true) continue
 		if (canonical_url(origin, path, seo?.canonical) !== canonical_url(origin, path)) continue
