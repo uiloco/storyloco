@@ -1,6 +1,7 @@
 import { getRequestEvent } from "$app/server"
 import { error } from "@sveltejs/kit"
 import { content_read, uncached as keep_out } from "./cache.js"
+import { sitemap, type SitemapOptions } from "./sitemap.js"
 import type {
 	ISbLink,
 	ISbLinks,
@@ -62,6 +63,7 @@ export function version(): Version {
  * await storyblok.find<Product | Category>(slug) // a union of stories; narrow with is_component
  * await storyblok.stories({ content_type: "blog", per_page: 2 }) // typed from the generated schema
  * await storyblok.all<Product>({ content_type: "product" }) // every page
+ * await storyblok.sitemap({ origin: "https://example.com", exclude: ["layout"] }) // sitemap.xml
  *
  * const { client, version } = storyblok()
  * await client.get("cdn/links", { version })
@@ -146,11 +148,33 @@ export function setup(client: StoryblokClient) {
 			.catch(client.handle_error)
 	}
 
+	/**
+	 * The sitemap as a response, from every published story whatever the request's version, so
+	 * a preview never lists a draft. See `sitemap_entries` in `storyloco/sitemap` for what's
+	 * listed; `params` narrows the stories read. Caching is left to the `cache` hook, or to the
+	 * route, which can set headers on the response.
+	 */
+	async function sitemap_response(
+		options: SitemapOptions<Story<Content>> & { params?: ListParams }
+	) {
+		const { params, ...rest } = options
+		const published = await all({
+			resolve_links: "0",
+			resolve_assets: 0,
+			...params,
+			version: "published",
+		})
+		return new Response(sitemap(published, rest), {
+			headers: { "content-type": "application/xml; charset=utf-8" },
+		})
+	}
+
 	return Object.assign(context, {
 		story,
 		find,
 		stories,
 		all,
+		sitemap: sitemap_response,
 
 		/**
 		 * The link tree as a flat array — Storyblok returns it keyed by uuid, which is

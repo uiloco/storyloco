@@ -1,13 +1,14 @@
 import type { Organization } from '../vite/src/lib/seo.js'
 
 export type {
+	Directives,
 	Organization,
 	OrganizationEntity,
 	OrganizationEntityLd,
 	OrganizationOptions,
 	PostalAddress,
 } from '../vite/src/lib/seo.js'
-export { organization } from '../vite/src/lib/seo.js'
+export { canonical_url, noindex, organization, robots } from '../vite/src/lib/seo.js'
 
 export type SEO = Partial<{
 	title?: string

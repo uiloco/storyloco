@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test"
-import { organization, tidy_organization, type Organization } from "./seo.js"
+import {
+	canonical_url,
+	noindex,
+	organization,
+	robots,
+	tidy_organization,
+	type Organization,
+} from "./seo.js"
 
 const origin = "https://eatechnology.com"
 const logo = `${origin}/logo.png`
@@ -211,5 +218,70 @@ describe("tidy_organization", () => {
 
 	test("a tidy value is left as it is", () => {
 		expect(tidy_organization(ea)).toEqual(ea)
+	})
+})
+
+describe("robots", () => {
+	test("the field's directives, or nothing", () => {
+		expect(robots()).toBeUndefined()
+		expect(robots(null)).toBeUndefined()
+		expect(robots({})).toBeUndefined()
+		expect(robots({ noindex: false, nofollow: false })).toBeUndefined()
+		expect(robots({ noindex: true })).toBe("noindex")
+		expect(robots({ nofollow: true })).toBe("nofollow")
+		expect(robots({ noindex: true, nofollow: true })).toBe("noindex, nofollow")
+	})
+
+	test("noindex is added once, keeping the rest", () => {
+		expect(noindex()).toBe("noindex")
+		expect(noindex("")).toBe("noindex")
+		expect(noindex("nofollow")).toBe("noindex, nofollow")
+		expect(noindex("nofollow, noindex")).toBe("noindex, nofollow")
+		expect(noindex(" NOINDEX ,nofollow")).toBe("noindex, nofollow")
+		// `index` and `all` would contradict it
+		expect(noindex("index, follow")).toBe("noindex, follow")
+		expect(noindex("all")).toBe("noindex")
+	})
+})
+
+describe("canonical_url", () => {
+	const site = "https://example.com"
+
+	test("the page's own address, never its query string", () => {
+		expect(canonical_url(site, "/products/heaters")).toBe(`${site}/products/heaters`)
+		expect(canonical_url(site, "/products/heaters?sort=price#top")).toBe(`${site}/products/heaters`)
+		expect(canonical_url(site, "/")).toBe(`${site}/`)
+		expect(canonical_url(`${site}/`, "/a")).toBe(`${site}/a`)
+	})
+
+	test("the field's canonical wins, tidied to the address the site answers on", () => {
+		const main = `${site}/products/rayclic`
+		expect(canonical_url(site, "/other", main)).toBe(main)
+		expect(canonical_url(site, "/other", "/products/rayclic/")).toBe(main)
+		expect(canonical_url(site, "/other", ` ${main}/#top `)).toBe(main)
+		expect(canonical_url(site, "/other", "/")).toBe(`${site}/`)
+		expect(canonical_url(site, "/other", "/search?q=x")).toBe(`${site}/search?q=x`)
+	})
+
+	test("a path that looks like another host stays on the site", () => {
+		expect(canonical_url(site, "//evil.com/x")).toBe(`${site}/evil.com/x`)
+		expect(canonical_url(site, "/\\evil.com/x")).toBe(`${site}/evil.com/x`)
+	})
+
+	test("another site's address is left as it is", () => {
+		expect(canonical_url(site, "/a", "https://other.example/x/")).toBe("https://other.example/x/")
+	})
+
+	test("a blank or unusable canonical is the page's own", () => {
+		for (const bad of [
+			undefined,
+			null,
+			"",
+			"  ",
+			"javascript:alert(1)",
+			"mailto:a@b.c",
+			"http://[x",
+		])
+			expect(canonical_url(site, "/a", bad)).toBe(`${site}/a`)
 	})
 })
