@@ -115,6 +115,10 @@
 			"types": "./packages/seo/types.ts",
 			"import": "./packages/vite/dist/seo.js"
 		},
+		"./sitemap": {
+			"types": "./packages/vite/dist/sitemap.d.ts",
+			"import": "./packages/vite/dist/sitemap.js"
+		},
 		"./hubspot_form": {
 			"types": "./packages/hubspot_form/types.ts",
 			"svelte": "./packages/hubspot_form/src/app.svelte.ts"

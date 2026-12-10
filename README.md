@@ -135,6 +135,83 @@ const entity = organization(layout.content.seo?.organization, {
   it can be called on any SEO value. Spread anything else the site knows onto the result
   (`contactPoint`, say).
 
+### Canonical and Robots Tags
+
+The SEO field can hide a page (`noindex`), stop its links being followed (`nofollow`), or give it a
+canonical address. Three helpers in `storyloco/seo` turn those into tags:
+
+```svelte
+<script lang="ts">
+	import { page } from '$app/state'
+	import { canonical_url, robots } from 'storyloco/seo'
+
+	let { seo, origin } = $props() // the page's SEO field, and the production origin
+
+	const canonical = $derived(canonical_url(origin, page.url.pathname, seo?.canonical))
+	const directives = $derived(robots(seo))
+</script>
+
+<svelte:head>
+	<link rel="canonical" href={canonical} />
+	{#if directives}<meta name="robots" content={directives} />{/if}
+</svelte:head>
+```
+
+- `canonical_url(origin, pathname, canonical?)` is the field's canonical when it's a usable
+  `http(s)` address (a path resolves against `origin`), otherwise the page's own. The query string
+  is never part of it, so filtered, sorted and paged views all point at the page. An address on the
+  site loses its fragment and trailing slash, so a canonical typed as `/products/` doesn't point at
+  a redirect.
+- `robots(seo)` is `noindex`, `nofollow`, both, or `undefined` when the tag is best left out. Pass
+  only the page's own field: a site-wide default would hide every page.
+- `noindex(directives?)` adds `noindex` to whatever else there is, for a page the site knows
+  shouldn't be listed whatever its field says, like an empty listing (Google calls those soft 404s).
+
+### Write the Sitemap
+
+`storyblok.sitemap()` lists every published story at the URL the site serves it on, whatever
+version the request is for:
+
+```typescript
+// src/routes/sitemap.xml/+server.ts
+import { storyblok } from '$lib/storyblok.server.js'
+
+export const GET = () => storyblok.sitemap({ origin: 'https://example.com', exclude: ['layout'] })
+```
+
+A story's URL is its full slug (a folder's start page without its slash, and `home` at `/`), never
+Storyblok's `real_path`: that's set by hand story by story, and a new story whose editor didn't set
+it would list an address the site redirects or 404s. Left out are:
+
+- content types in `exclude`, which are never a page of their own (`layout`, a team member);
+- pages whose SEO field says `noindex`, or gives a canonical that's another page.
+
+Where routes don't follow the folders, say so. Every option has a default:
+
+```typescript
+import { story_path } from 'storyloco/sitemap'
+
+storyblok.sitemap({
+	origin: 'https://example.com',
+	// the path the site serves a story at, or null when no route renders it
+	path: story =>
+		story.full_slug.startsWith('products/items/') ? `/products/${story.slug}` : story_path(story.full_slug),
+	// a page that's there, but not worth listing
+	include: story => !story.full_slug.includes('/author'),
+	// where the SEO field is, when it isn't `content.seo`
+	seo: story => story.content.metatags,
+	// pages routes build without a story behind them
+	paths: ['/products'],
+	// stories to read, narrowed
+	params: { excluding_slugs: 'drafts/*' }
+})
+```
+
+The response is `application/xml` and its caching is left to the `cache` hook; without it, set a
+header on the response before returning it. To build it elsewhere, `storyloco/sitemap` has the
+parts: `sitemap_entries(stories, options)` for the `{ path, lastmod }` list, `sitemap_xml(entries,
+origin)` for its XML, and `sitemap(stories, options)` for both.
+
 ### Write Currency Values
 
 Map spreadsheet cells or plain numbers to the currency field's stored shape, e.g. for a Management API import:

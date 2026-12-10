@@ -117,6 +117,15 @@ export function parse_url(url: string): URL | undefined {
 	}
 }
 
+/** A URL resolved against a base, or nothing when it isn't one. */
+function resolve(url: string, base: URL): URL | undefined {
+	try {
+		return new URL(url, base)
+	} catch {
+		return undefined
+	}
+}
+
 /** Whether a profile link is a full `http(s)` URL, which is all `sameAs` may hold. */
 export function is_profile_url(url: string): boolean {
 	return /^https?:$/.test(parse_url(url)?.protocol ?? "")
@@ -173,4 +182,58 @@ export function organization(
 				})
 			),
 	})
+}
+
+/** The SEO field's search-engine directives. */
+export interface Directives {
+	/** Ask search engines not to list the page */
+	noindex?: boolean
+	/** Ask search engines not to follow the page's links */
+	nofollow?: boolean
+	/** The address search engines should treat as this page's own, when it isn't the page's URL */
+	canonical?: string
+}
+
+/**
+ * The page's `<meta name="robots">` content from its SEO field: `noindex`, `nofollow`, both, or
+ * `undefined` for neither, when the tag is best left out. Only a page's own field should go
+ * in: a site-wide default would hide every page.
+ */
+export function robots(value?: Directives | null): string | undefined {
+	const directives = [value?.noindex === true && "noindex", value?.nofollow === true && "nofollow"]
+	return directives.filter(Boolean).join(", ") || undefined
+}
+
+/**
+ * Adds `noindex` to robots directives, keeping the rest: for a page the site knows shouldn't be
+ * listed whatever its field says, like an empty listing.
+ */
+export function noindex(directives?: string): string {
+	const rest = (directives ?? "")
+		.split(",")
+		.map((directive) => directive.trim())
+		.filter((directive) => directive && directive.toLowerCase() !== "noindex")
+	return ["noindex", ...rest].join(", ")
+}
+
+/**
+ * The page's canonical URL: the SEO field's `canonical` when it's a usable `http(s)` address
+ * (a path is resolved against `origin`), otherwise `origin` and `pathname`. A query string is
+ * never part of it, so `?sort=price` and `?page=2` point at the page itself.
+ *
+ * An address on the site is tidied to the one it answers on, without a fragment or a trailing
+ * slash, so a canonical typed as `/products/` doesn't point at a redirect. `canonical_url(origin,
+ * path)` is the page's own canonical, to tell whether the field points somewhere else.
+ */
+export function canonical_url(origin: string, pathname: string, canonical?: string | null): string {
+	const own = new URL(pathname, origin)
+	own.search = ""
+	own.hash = ""
+	const override = typeof canonical === "string" && canonical.trim() ? canonical.trim() : undefined
+	const url = (override && resolve(override, own)) || own
+	if (!/^https?:$/.test(url.protocol)) return own.href
+	url.hash = ""
+	if (url.origin === own.origin && url.pathname !== "/")
+		url.pathname = url.pathname.replace(/\/+$/, "")
+	return url.href
 }
