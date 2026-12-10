@@ -1,7 +1,7 @@
 import { getRequestEvent } from "$app/server"
 import { error } from "@sveltejs/kit"
 import { content_read, uncached as keep_out } from "./cache.js"
-import { sitemap, type SitemapOptions } from "./sitemap.js"
+import { sitemap, type SitemapConfig, type SitemapStory } from "./sitemap.js"
 import type {
 	ISbLink,
 	ISbLinks,
@@ -151,20 +151,24 @@ export function setup(client: StoryblokClient) {
 	/**
 	 * The sitemap as a response, from every published story whatever the request's version, so
 	 * a preview never lists a draft. See `sitemap_entries` in `storyloco/sitemap` for what's
-	 * listed; `params` narrows the stories read. Caching is left to the `cache` hook, or to the
-	 * route, which can set headers on the response.
+	 * listed. `config` is the options, or a function that makes them from every story, for URLs
+	 * that depend on more than the story itself. `params` narrows the stories read: pass it
+	 * second, or as `params` in the options object. Caching is left to the `cache` hook, or to
+	 * the route, which can set headers on the response.
 	 */
-	async function sitemap_response(
-		options: SitemapOptions<Story<Content>> & { params?: ListParams }
+	async function sitemap_response<S extends SitemapStory = Story<Content>>(
+		config: SitemapConfig<S> & { params?: ListParams },
+		params?: ListParams
 	) {
-		const { params, ...rest } = options
-		const published = await all({
+		const own = typeof config === "function" ? undefined : config.params
+		const published = (await all({
 			resolve_links: "0",
 			resolve_assets: 0,
+			...own,
 			...params,
 			version: "published",
-		})
-		return new Response(sitemap(published, rest), {
+		})) as unknown as Array<S>
+		return new Response(sitemap(published, config), {
 			headers: { "content-type": "application/xml; charset=utf-8" },
 		})
 	}

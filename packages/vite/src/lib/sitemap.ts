@@ -35,6 +35,24 @@ export interface SitemapOptions<S extends SitemapStory = SitemapStory> {
 }
 
 /**
+ * The options, or a function that makes them from every story listed: for a site whose URLs
+ * depend on more than the story itself, say a catalogue whose route serves the first of several
+ * stories that could claim a path. It's called once, so what it works out is shared by every
+ * story's `path` and `include`.
+ */
+export type SitemapConfig<S extends SitemapStory = SitemapStory> =
+	| SitemapOptions<S>
+	| ((stories: ReadonlyArray<S>) => SitemapOptions<S>)
+
+/** The options a config gives for these stories. */
+export function sitemap_options<S extends SitemapStory>(
+	stories: ReadonlyArray<S>,
+	config: SitemapConfig<S>
+): SitemapOptions<S> {
+	return typeof config === "function" ? config(stories) : config
+}
+
+/**
  * The path a story is at when its route follows Storyblok's folders: its full slug, without
  * the slash a folder's start page ends with, and `/` for the homepage.
  *
@@ -57,8 +75,9 @@ const default_seo = (story: SitemapStory) => (story.content as { seo?: Directive
  */
 export function sitemap_entries<S extends SitemapStory>(
 	stories: ReadonlyArray<S>,
-	options: SitemapOptions<S>
+	config: SitemapConfig<S>
 ): Array<SitemapEntry> {
+	const options = sitemap_options(stories, config)
 	const { origin, exclude = [], paths = [], home = "home" } = options
 	const path_of = options.path ?? ((story: S) => story_path(story.full_slug, home))
 	const seo_of = options.seo ?? default_seo
@@ -114,7 +133,8 @@ export function sitemap_xml(entries: ReadonlyArray<SitemapEntry>, origin: string
 /** The sitemap's XML for a set of published stories: `sitemap_entries`, then `sitemap_xml`. */
 export function sitemap<S extends SitemapStory>(
 	stories: ReadonlyArray<S>,
-	options: SitemapOptions<S>
+	config: SitemapConfig<S>
 ): string {
+	const options = sitemap_options(stories, config)
 	return sitemap_xml(sitemap_entries(stories, options), options.origin)
 }

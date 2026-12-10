@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test"
-import { sitemap, sitemap_entries, sitemap_xml, story_path, type SitemapStory } from "./sitemap.js"
+import {
+	sitemap,
+	sitemap_entries,
+	sitemap_options,
+	sitemap_xml,
+	story_path,
+	type SitemapStory,
+} from "./sitemap.js"
 
 const origin = "https://example.com"
 
@@ -125,6 +132,58 @@ describe("sitemap_entries", () => {
 
 	test("another homepage slug", () => {
 		expect(paths([story("start"), story("home")], { home: "start" })).toEqual(["/", "/home"])
+	})
+})
+
+describe("options made from every story", () => {
+	// A catalogue whose route serves the first story that can claim a path: a product shadows a
+	// category of the same slug, which only the whole set can tell.
+	const config = (stories: ReadonlyArray<Story>) => {
+		calls++
+		const products = new Set(
+			stories
+				.filter((s) => s.content.component === "product")
+				.map((s) => s.full_slug.split("/").at(-1))
+		)
+		return {
+			origin,
+			path: (s: Story) => {
+				const name = s.full_slug.replace(/\/$/, "").split("/").at(-1)
+				if (!s.full_slug.startsWith("catalogue/")) return story_path(s.full_slug)
+				if (s.content.component === "category" && products.has(name)) return null
+				return `/catalogue/${name}`
+			},
+		}
+	}
+	let calls = 0
+	const stories = [
+		story("home"),
+		story("catalogue/categories/heater/", { component: "category" }),
+		story("catalogue/categories/panels/", { component: "category" }),
+		story("catalogue/products/heater", { component: "product" }),
+	]
+
+	test("are made once, from all of them", () => {
+		calls = 0
+		expect(sitemap_entries(stories, config).map((e) => e.path)).toEqual([
+			"/",
+			"/catalogue/heater",
+			"/catalogue/panels",
+		])
+		expect(calls).toBe(1)
+	})
+
+	test("sitemap takes them too", () => {
+		calls = 0
+		const xml = sitemap(stories, config)
+		expect(xml).toContain(`<loc>${origin}/catalogue/panels</loc>`)
+		expect(xml.match(/catalogue\/heater/g)).toHaveLength(1)
+		expect(calls).toBe(1)
+	})
+
+	test("an options object is used as it is", () => {
+		const options = { origin, exclude: ["layout"] }
+		expect(sitemap_options(stories, options)).toBe(options)
 	})
 })
 
