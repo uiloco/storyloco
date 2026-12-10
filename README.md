@@ -207,10 +207,35 @@ storyblok.sitemap({
 })
 ```
 
+Where a story's URL depends on other stories, pass a function instead: it gets every story and
+returns the options, once, so what it works out is shared by every `path` and `include`. Say a
+catalogue serves `/products/<name>` from a product if there is one, and from a category otherwise,
+and lists a category only when something is filed in it:
+
+```typescript
+export const GET = () =>
+	storyblok.sitemap(
+		stories => {
+			const products = new Set(stories.filter(s => s.content.component === 'product').map(s => s.slug))
+			const filed = new Set(stories.flatMap(s => s.content.categories ?? []))
+			return {
+				origin: 'https://example.com',
+				path: story =>
+					story.content.component === 'category' && products.has(story.slug)
+						? null // the product of the same name is what the route serves
+						: story_path(story.full_slug),
+				include: story => story.content.component !== 'category' || filed.has(story.uuid)
+			}
+		},
+		{ excluding_fields: 'body' } // the stories to read, narrowed
+	)
+```
+
 The response is `application/xml` and its caching is left to the `cache` hook; without it, set a
 header on the response before returning it. To build it elsewhere, `storyloco/sitemap` has the
 parts: `sitemap_entries(stories, options)` for the `{ path, lastmod }` list, `sitemap_xml(entries,
-origin)` for its XML, and `sitemap(stories, options)` for both.
+origin)` for its XML, and `sitemap(stories, options)` for both. Each takes the options or the
+function that makes them.
 
 One sitemap holds up to 50,000 URLs, as the protocol allows; a site with more needs a sitemap index
 of its own.
