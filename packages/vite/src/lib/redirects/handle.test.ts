@@ -99,22 +99,37 @@ test("a site says how long a list is used before it's refreshed", async () => {
 	redirects_with({ refresh_every: "1 hour" })
 	const before = fetches.mock.calls.length
 
-	// the failed refresh above was at 12:02:02; nothing is asked for an hour from then
-	setSystemTime(new Date("2026-10-07T13:02:00Z"))
-	expect(await visit("/old")).toBe("/newer")
-	await settle()
-	expect(fetches).toHaveBeenCalledTimes(before)
-
-	setSystemTime(new Date("2026-10-07T13:02:03Z"))
+	// the refresh above failed at 12:02:02, so it's tried again a minute on, not an hour
+	setSystemTime(new Date("2026-10-07T12:03:03Z"))
 	await visit("/old")
 	await settle()
 	expect(await visit("/old")).toBe("/newest")
 	expect(fetches).toHaveBeenCalledTimes(before + 1)
 
+	// that one was read, so nothing is asked for an hour from then
+	live = [{ name: "/old", value: "/newest-still" }]
+	setSystemTime(new Date("2026-10-07T13:03:00Z"))
+	expect(await visit("/old")).toBe("/newest")
+	await settle()
+	expect(fetches).toHaveBeenCalledTimes(before + 1)
+
+	setSystemTime(new Date("2026-10-07T13:03:04Z"))
+	await visit("/old")
+	await settle()
+	expect(await visit("/old")).toBe("/newest-still")
+	expect(fetches).toHaveBeenCalledTimes(before + 2)
+
+	// a refresh under way isn't joined by another, however short the wait
+	redirects_with({ refresh_every: 0 })
+	setSystemTime(new Date("2026-10-07T13:03:10Z"))
+	await Promise.all([visit("/old"), visit("/old"), visit("/old")])
+	await settle()
+	expect(fetches).toHaveBeenCalledTimes(before + 3)
+
 	// back to a minute, as a site that says nothing gets
 	redirects_with()
 	live = [{ name: "/old", value: "/last" }]
-	setSystemTime(new Date("2026-10-07T13:03:04Z"))
+	setSystemTime(new Date("2026-10-07T13:04:11Z"))
 	await visit("/old")
 	await settle()
 	expect(await visit("/old")).toBe("/last")

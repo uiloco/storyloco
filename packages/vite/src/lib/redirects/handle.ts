@@ -140,11 +140,20 @@ let max_age = MAX_AGE
 let rules: Promise<Rules> | undefined
 let refresh: (() => Promise<Array<Redirect>>) | undefined
 let fetched_at = 0
+/** The last fetch failed: it's tried again within a minute, however long `max_age` is. */
+let failed = false
+/** A fetch is under way, so another isn't started beside it. */
+let refreshing = false
+
+function failure(err: unknown): undefined {
+	failed = true
+	return warn(err)
+}
 
 /**
  * The current rules. The first request waits for the live datasource, falling back to the list baked
  * in at build; after that, a list older than `max_age` keeps serving while a fresh one loads, and a
- * failed refresh keeps the last good list.
+ * failed refresh keeps the last good list and is tried again within a minute.
  */
 async function current_rules(): Promise<Rules> {
 	rules ??= (async () => {
@@ -158,14 +167,26 @@ async function current_rules(): Promise<Rules> {
 		}
 		refresh = config.token ? () => fetch_redirects(config.datasource, config.token) : undefined
 		fetched_at = Date.now()
-		return build_rules((await refresh?.().catch(warn)) ?? config.redirects)
+		if (!refresh) return build_rules(config.redirects)
+		refreshing = true
+		const live = await refresh()
+			.catch(failure)
+			.finally(() => (refreshing = false))
+		return build_rules(live ?? config.redirects)
 	})()
 
-	if (refresh && Date.now() - fetched_at > max_age) {
+	// a day's wait is for a list that was read: one Storyblok didn't answer for isn't kept that long
+	const age = failed ? Math.min(max_age, MAX_AGE) : max_age
+	if (refresh && !refreshing && Date.now() - fetched_at > age) {
 		fetched_at = Date.now()
+		refreshing = true
 		refresh()
-			.then((redirects) => (rules = Promise.resolve(build_rules(redirects))))
-			.catch(warn)
+			.then((redirects) => {
+				rules = Promise.resolve(build_rules(redirects))
+				failed = false
+			})
+			.catch(failure)
+			.finally(() => (refreshing = false))
 	}
 	return rules
 }

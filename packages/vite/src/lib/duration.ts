@@ -42,8 +42,9 @@ type Unit = keyof typeof UNITS
 export type Duration = number | `${number}${Unit}` | `${number} ${Unit}` | keyof typeof NAMED
 
 /**
- * A `Duration` in milliseconds. Throws on one it can't read, which only untyped code can pass: the
- * alternative is a guess, and a refresh that silently runs a thousand times too often.
+ * A `Duration` in milliseconds. Throws on one it can't read, which is a negative count or what only
+ * untyped code can pass: the alternative is a guess, and a refresh that silently runs a thousand
+ * times too often.
  */
 export function milliseconds(duration: Duration): number {
 	if (typeof duration === "number" && duration >= 0) return duration
@@ -51,7 +52,8 @@ export function milliseconds(duration: Duration): number {
 	const written = String(duration).trim().toLowerCase()
 	if (written in NAMED) return NAMED[written as keyof typeof NAMED]
 
-	const [, count, unit] = /^(\d+(?:\.\d+)?)\s*([a-z]+)$/.exec(written) ?? []
+	// every spelling of a count the type lets through, but a negative one: `.5`, `5.`, `+5`, `1e3`
+	const [, count, unit] = /^(\+?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*([a-z]+)$/.exec(written) ?? []
 	if (count && unit in UNITS) return Number(count) * UNITS[unit as Unit]
 
 	throw new TypeError(
