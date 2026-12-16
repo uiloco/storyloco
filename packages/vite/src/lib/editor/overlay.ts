@@ -2637,6 +2637,9 @@ function keydown(event: KeyboardEvent) {
 	const typing = el?.closest("input, textarea, select, [contenteditable]")
 	const plain = !event.metaKey && !event.ctrlKey && !event.altKey
 	if (event.defaultPrevented || typing) return
+	// a dialog over the page, like the image picker, has the keys to itself: nothing behind it
+	// starts a comment or folds the settings while it's open
+	if (el?.closest?.("dialog:modal")) return
 
 	if (event.key === "e" && plain && editor.user) {
 		set_editing(!editor.editing)
