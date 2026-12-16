@@ -8,6 +8,7 @@ import type {
 	ISbLinks,
 	ISbLinksParams,
 	ISbStoriesParams,
+	ISbStoryData,
 	ISbStoryParams,
 } from "storyblok-js-client"
 import type { Content, ContentFor, ContentTypeParam, Story, Version } from "../core.js"
@@ -31,6 +32,7 @@ import { LIVE } from "../editor/version.js"
 import { DEV_PUBLISHED, PREVIEW_COOKIE, previewed } from "../preview.js"
 import { TAG, purge_with, purged, purges_with, type PurgeOptions } from "../purge.js"
 import type { StoryblokClient } from "../react/client.js"
+import { ConnectStory } from "../react/editor.js"
 import { sitemap, type SitemapConfig, type SitemapStory } from "../sitemap.js"
 import { staging_of } from "../site.js"
 import { EditBarClient } from "./edit_bar.js"
@@ -430,6 +432,32 @@ export function setup(client: StoryblokClient, options: Options = {}) {
 		return createElement(EditBarClient, { ...props, injected: await injected() })
 	}
 
+	/**
+	 * Tells the editor which story a page shows: beside the page's blocks, in a page rendered on
+	 * the server. The edit bar's status and Publish are then that story's, and a block clicked
+	 * is found in it without asking Storyblok again. Renders nothing, and for visitors sends
+	 * nothing. A Client Component that renders its story through `useStory` has said already.
+	 *
+	 * @example
+	 * ```tsx
+	 * const story = await storyblok.story(slug)
+	 * return (
+	 * 	<>
+	 * 		<Block blok={story.content} />
+	 * 		<storyblok.Connect story={story} />
+	 * 	</>
+	 * )
+	 * ```
+	 */
+	async function Connect({
+		story,
+	}: {
+		story: ISbStoryData | null | undefined
+	}): Promise<ReactNode> {
+		if (!story || !((await personal()) || dev())) return null
+		return createElement(ConnectStory, { story })
+	}
+
 	/** Draft mode on, and noted as storyloco's own, so the proxy may turn it off once nobody's owed it */
 	async function draft_on(store: Awaited<ReturnType<typeof cookies>>, url: URL) {
 		;(await draftMode()).enable()
@@ -516,6 +544,7 @@ export function setup(client: StoryblokClient, options: Options = {}) {
 		version,
 		editor,
 		EditBar,
+		Connect,
 		handlers: { GET: handle, POST: handle },
 		/**
 		 * Revalidate what the site has cached, once warm servers have had time to see the change.

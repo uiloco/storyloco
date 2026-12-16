@@ -15,8 +15,9 @@ import {
 import { LIVE } from "../editor/version.js"
 import { EDITOR_COOKIE } from "../middleware.js"
 import { DEV_PUBLISHED, PREVIEW_COOKIE, PREVIEW_COOKIE_OPTIONS, previewed } from "../preview.js"
-import { env_token } from "../react/client.js"
-import { staging_of } from "../site.js"
+import { fetch_redirects } from "../redirects/fetch.js"
+import { kept_rules, resolve_in } from "../redirects/rules.js"
+import { env_token, staging_of } from "../site.js"
 import {
 	BYPASS,
 	DRAFT,
@@ -53,6 +54,12 @@ export interface ProxyOptions {
 	/** Where the site's storyloco route is: `app/api/storyloco/[...path]/route.ts` by default */
 	handlers?: string
 	/**
+	 * Redirects kept in a Storyblok datasource, each entry's name the address to leave and its
+	 * value where to: `true` for the datasource called `redirects`, or its name. Read on a
+	 * server's first request and again each minute, so an editor's change needs no deploy
+	 */
+	redirects?: boolean | string
+	/**
 	 * The site's own proxy, run for every request storyloco has nothing to say about: return a
 	 * response to answer with it, or nothing to carry on to the page
 	 */
@@ -84,12 +91,27 @@ export function storyloco({
 	token: given_token,
 	entry = ["/admin", "/a"],
 	handlers = HANDLERS,
+	redirects = false,
 	next: site_proxy,
 }: ProxyOptions = {}) {
 	const ways = [entry].flat()
 	const params = ways.filter((way) => way.startsWith("?")).map((way) => way.slice(1).split("=")[0])
 	const paths = ways.filter((way) => !way.startsWith("?")).map(trim)
 	const site_token = async () => env_token()
+	const datasource = redirects === true ? "redirects" : redirects
+	/** A datasource's rules, per token: a site serving several spaces has each one's own */
+	const lists = new Map<string, ReturnType<typeof kept_rules>>()
+	const rules_for = (token: string) => {
+		let rules = lists.get(token)
+		if (!rules && datasource) {
+			rules = kept_rules(
+				() => fetch_redirects(datasource, token),
+				(message) => console.warn(`storyloco: ${message}`)
+			)
+			lists.set(token, rules)
+		}
+		return rules
+	}
 	const space_of = () => own_space({ setting, site_token }, configured).catch(() => null)
 
 	return async function proxy(request: NextRequest): Promise<Response> {
@@ -106,6 +128,17 @@ export function storyloco({
 			const to = url.clone()
 			to.pathname = handlers + path.slice(PREFIX.length)
 			return NextResponse.rewrite(to)
+		}
+
+		const token_of = async () =>
+			typeof given_token === "function" ? given_token(request) : (given_token ?? env_token())
+
+		// an address that's moved, by the space's datasource: before anything is made of it
+		if (datasource && (request.method === "GET" || request.method === "HEAD")) {
+			const token = await token_of()
+			const rules = token ? await rules_for(token)?.() : undefined
+			const target = rules && resolve_in(rules, url)
+			if (target) return NextResponse.redirect(new URL(target, url), 308)
 		}
 
 		// a page, asked for as one: not its data as a link is followed, nor a file, nor a form's post
@@ -128,11 +161,11 @@ export function storyloco({
 		const carried = request.cookies.getAll().some((cookie) => EDITOR_COOKIE.test(cookie.name))
 		// one cookie per space, so only then is the space worth finding
 		const space = carried || query.has(SHARE) ? await space_of() : null
-		let editor = carried && !!request.cookies.get(cookie_for(space))?.value
+		const editor = carried && !!request.cookies.get(cookie_for(space))?.value
 		let guest = carried && !!request.cookies.get(guest_cookie_for(space))?.value
-		// the live page beside the draft is a visitor's, whoever's asking
+		// the live page beside the draft is a visitor's, whoever's asking: the page is told, and
+		// whose draft mode it is stays as it was
 		const live = query.has(LIVE)
-		if (live) editor = guest = false
 
 		// --- ways in
 
@@ -186,8 +219,7 @@ export function storyloco({
 		const { preview, renewed, dropped, off } = await previewed({
 			query,
 			kept: kept_preview,
-			token: () =>
-				typeof given_token === "function" ? given_token(request) : (given_token ?? env_token()),
+			token: token_of,
 			staging: () => staging_of(url, setting),
 		})
 		if (renewed) note(PREVIEW_COOKIE, renewed, PREVIEW_COOKIE_OPTIONS)
@@ -245,6 +277,8 @@ export function storyloco({
 		const has_draft = request.cookies.has(BYPASS)
 		const noted = request.cookies.get(DRAFT)?.value
 		const back_from_asking = query.has(MARK)
+
+		if (live) return on()
 
 		if (page && owed && !has_draft) {
 			if (back_from_asking) {

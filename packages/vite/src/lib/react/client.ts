@@ -1,7 +1,9 @@
 import Api, { type ISbConfig, type ISbStoryData } from "storyblok-js-client"
 import type { ComponentType } from "react"
 import { RECHECK } from "../core.js"
-import { env } from "../site.js"
+import { env_token } from "../site.js"
+
+export { env_token }
 
 /**
  * A component a blok renders through: it gets the blok as `blok`, beside whatever else `Block`
@@ -33,16 +35,6 @@ export interface ClientOptions {
 	 */
 	aliases?: Record<string, string>
 }
-
-/** The token a site reads content with, by the names an environment may give it */
-export const env_token = () =>
-	env("STORYBLOK_ACCESS_TOKEN") ||
-	// spelled out, so a bundler that only inlines public settings it can see finds them
-	(typeof process !== "undefined"
-		? process.env.NEXT_PUBLIC_STORYBLOK_ACCESS_TOKEN || process.env.NEXT_PUBLIC_STORYBLOK_TOKEN
-		: undefined) ||
-	env("PUBLIC_STORYBLOK_ACCESS_TOKEN") ||
-	env("PUBLIC_STORYBLOK_TOKEN")
 
 /**
  * A site's Storyblok: the components its bloks render through, and its reads. `Block` renders

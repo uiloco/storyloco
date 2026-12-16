@@ -9,6 +9,16 @@ export const MOXY = "https://moxy.uilo.co"
 export const env = (name: string) =>
 	(globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env[name]
 
+/** The token a site reads content with, by the names an environment may give it */
+export const env_token = () =>
+	env("STORYBLOK_ACCESS_TOKEN") ||
+	// spelled out, so a bundler that only inlines public settings it can see finds them
+	(typeof process !== "undefined"
+		? process.env.NEXT_PUBLIC_STORYBLOK_ACCESS_TOKEN || process.env.NEXT_PUBLIC_STORYBLOK_TOKEN
+		: undefined) ||
+	env("PUBLIC_STORYBLOK_ACCESS_TOKEN") ||
+	env("PUBLIC_STORYBLOK_TOKEN")
+
 /**
  * Whether this is a site's staging rather than its live site, where anyone may look at its drafts:
  * localhost, a Vercel preview deployment, or a `next.` or `staging.` subdomain. `STORYLOCO_STAGING`

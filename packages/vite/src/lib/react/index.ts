@@ -23,6 +23,7 @@ export {
 	type Version,
 } from "../core.js"
 export {
+	ConnectStory,
 	useEditor,
 	useEditing,
 	useStory,

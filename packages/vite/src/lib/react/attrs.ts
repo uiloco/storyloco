@@ -1,6 +1,8 @@
-/** Declaring these keeps a blok's index signature from widening every access. */
+/** What `attrs` reads of a blok, whatever else it holds */
 interface BlokFields {
 	anchor?: string | null
+	_uid?: string
+	_editable?: string
 }
 
 /**
@@ -52,10 +54,16 @@ export function editable(blok?: { _editable?: string } | null): {
  * }
  * ```
  */
-export function attrs<T extends BlokFields>(blok: T & { _uid?: string; _editable?: string }) {
+export function attrs(blok: BlokFields | object): {
+	"data-blok-c"?: string
+	"data-blok-uid"?: string
+	id: string | undefined
+} {
+	// any object, so a blok typed by hand, with none of these declared, is one too
+	const { anchor, _editable } = blok as BlokFields
 	return {
-		...editable(blok),
+		...editable({ _editable }),
 		// only a chosen anchor: a blok can show more than once, like a menu item in a header and a drawer
-		id: blok.anchor || undefined,
+		id: anchor || undefined,
 	}
 }

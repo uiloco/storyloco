@@ -62,7 +62,7 @@ export type ContentFor<K extends string> = [Names<K>] extends [Known] ? Registry
  * `Story<Product | Category>` is `ISbStoryData<Product> | ISbStoryData<Category>`, which
  * `is_component` can narrow. `ISbStoryData<Product | Category>` can't be.
  */
-export type Story<T> = T extends unknown ? ISbStoryData<T> : never
+export type Story<T = Content> = T extends unknown ? ISbStoryData<T> : never
 
 /**
  * Narrow a story (or a union of them) by its content's `component`. TypeScript won't

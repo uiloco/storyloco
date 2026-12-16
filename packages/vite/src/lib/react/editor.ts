@@ -1,7 +1,15 @@
 "use client"
 
 import { onStoryblokEditorEvent } from "@storyblok/live-preview"
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
+import {
+	useCallback,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+	useSyncExternalStore,
+	type ReactNode,
+} from "react"
 import { flushSync } from "react-dom"
 import type { ISbStoryData } from "storyblok-js-client"
 import {
@@ -293,4 +301,25 @@ export function useStory<T extends ISbStoryData | null | undefined>(
 	}, [given, wanted])
 
 	return current
+}
+
+/**
+ * Tells the editor which story a page shows, for a page rendered on the server, which has no
+ * `useStory` to say so: the edit bar's status and Publish are that story's, and a block clicked
+ * is found in it, relations resolved, without asking Storyblok again. Renders nothing.
+ * `storyloco/next`'s `Connect` is this, for editors and previews only.
+ */
+export function ConnectStory({ story }: { story: ISbStoryData | null | undefined }): ReactNode {
+	const latest = useRef(story)
+	useEffect(() => {
+		if (!story) return
+		latest.current = story
+		// no `show`: the server's page can't draw a change before it's saved, so the editor saves, then reads it again
+		return track({
+			get story() {
+				return latest.current ?? null
+			},
+		})
+	}, [story])
+	return null
 }
