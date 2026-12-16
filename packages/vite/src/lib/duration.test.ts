@@ -29,8 +29,9 @@ test("hourly, daily and weekly", () => {
 	expect(milliseconds("weekly")).toBe(604_800_000)
 })
 
-test("case and outer spaces don't matter", () => {
+test("case and extra spaces don't matter", () => {
 	expect(milliseconds(" 2HR " as Duration)).toBe(7_200_000)
+	expect(milliseconds("2  hr" as Duration)).toBe(7_200_000)
 })
 
 test("what it can't read throws, rather than refreshing at a guess", () => {

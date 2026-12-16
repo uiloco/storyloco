@@ -51,7 +51,7 @@ export function milliseconds(duration: Duration): number {
 	const written = String(duration).trim().toLowerCase()
 	if (written in NAMED) return NAMED[written as keyof typeof NAMED]
 
-	const [, count, unit] = /^(\d+(?:\.\d+)?) ?([a-z]+)$/.exec(written) ?? []
+	const [, count, unit] = /^(\d+(?:\.\d+)?)\s*([a-z]+)$/.exec(written) ?? []
 	if (count && unit in UNITS) return Number(count) * UNITS[unit as Unit]
 
 	throw new TypeError(
