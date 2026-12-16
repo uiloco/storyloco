@@ -897,7 +897,8 @@ export const client = new StoryblokClient({
 
 `blocks/hero.tsx` renders `hero`, and `FeatureGrid.tsx` or `feature-grid.tsx` renders
 `feature_grid`, through the file's default export or the one named for the block. The glob is
-Turbopack's, in Next 16; with webpack or Next 15, name them: `components: { page: Page, hero: Hero }`.
+Turbopack's, from Next 16.3; with webpack or an earlier Next, name them:
+`components: { page: Page, hero: Hero }`.
 
 **`lib/storyblok.server.ts`**, the reads, at the version each request is owed, and the two
 components a site renders with:
@@ -961,6 +962,18 @@ export default async function Page({ params }: Props) {
 	const { slug } = await params
 	// a missing story is notFound()
 	return <Story story={await storyblok.story(slug?.join('/') || 'home')} />
+}
+```
+
+To have the published pages built ahead of time, list them. The reads answer with what's
+published where there's no request to ask who's looking, as a site is built:
+
+```tsx
+export async function generateStaticParams() {
+	const links = await storyblok.links()
+	return links
+		.filter((link) => !link.is_folder)
+		.map((link) => ({ slug: link.slug === 'home' ? [] : link.slug.split('/') }))
 }
 ```
 
@@ -1089,7 +1102,9 @@ production branch by another name, say.
 **Inside Storyblok's Visual Editor**, a preview is shown by the signature Storyblok puts on its
 address, so it works in a browser that blocks cross-site cookies, as Safari does: the proxy hands
 the page its draft mode, and the signature stays on the address as links are followed. Nothing's
-asked of the browser. Where it does keep cookies, the preview's own is partitioned and lasts
+asked of the browser. On Vercel, which answers a prerendered page by the cookies a request
+arrives with, the proxy asks for the page again as a request that carries draft mode, so the
+preview is the draft and not the page as it was built. Where the browser does keep cookies, the preview's own is partitioned and lasts
 twelve hours; where it doesn't, Storyblok's signature is good for one, and loading the story
 again in Storyblok signs another.
 

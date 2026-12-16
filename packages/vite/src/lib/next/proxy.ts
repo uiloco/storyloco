@@ -18,7 +18,7 @@ import { DEV_PUBLISHED, PREVIEW_COOKIE, previewed } from "../preview.js"
 import { fetch_redirects } from "../redirects/fetch.js"
 import { milliseconds, type Duration } from "../duration.js"
 import { MAX_AGE, kept_rules, resolve_in } from "../redirects/rules.js"
-import { env_token, staging_deployed } from "../site.js"
+import { env, env_token, staging_deployed } from "../site.js"
 import {
 	BYPASS,
 	DRAFT,
@@ -94,6 +94,9 @@ function asked_from(request: NextRequest, seen: URL) {
 	}
 	return query
 }
+
+/** On the request this proxy makes for a page it has handed draft mode, so it makes it once */
+const AGAIN = "x-storyloco-again"
 
 /** On a preview's address when the Visual Editor signed it */
 const SIGNED = "_storyblok_tk[token]"
@@ -174,6 +177,37 @@ export function storyloco({
 				if (!id) bypass = undefined
 				return id
 			}))
+
+	/**
+	 * The request made again, as one that arrives carrying what this proxy has put on it. Vercel
+	 * answers a prerendered page from its cache by the cookies a request arrives with, not the
+	 * ones a proxy hands the page: draft mode handed over that way never reaches such a page, and
+	 * a preview is answered with what's published. Asked for again with Next's cookie its own,
+	 * the page is rendered for whoever's asking. Nothing, when the site can't be reached from
+	 * here: the page is then handed the cookie, as it is on any other host
+	 */
+	const again = async (request: NextRequest) => {
+		const headers = new Headers(request.headers)
+		// the address says where, and the answer comes in an encoding read here, not the browser's
+		for (const name of ["host", "connection", "content-length", "accept-encoding"])
+			headers.delete(name)
+		headers.set(AGAIN, "1")
+		const response = await fetch(request.nextUrl, {
+			method: request.method,
+			headers,
+			redirect: "manual",
+		}).catch(() => null)
+		if (!response) return null
+		const told = new Headers(response.headers)
+		// its body is read out of the encoding it came in, so what's said of that no longer holds
+		for (const name of ["content-encoding", "content-length", "transfer-encoding"])
+			told.delete(name)
+		return new Response(response.body, {
+			status: response.status,
+			statusText: response.statusText,
+			headers: told,
+		})
+	}
 
 	return async function proxy(request: NextRequest): Promise<Response> {
 		const url = request.nextUrl
@@ -323,10 +357,11 @@ export function storyloco({
 		const owed = editor || guest || !!preview || staged || dev_published
 
 		/** The response, with the cookies noted above: the site's own proxy's may be any `Response` */
-		const answer = (response: Response) => {
-			if (!set.length) return response
+		const answer = (response: Response, but?: Set<string>) => {
+			const mine = set.filter(([name]) => !but?.has(name))
+			if (!mine.length) return response
 			const written = NextResponse.next()
-			for (const [name, value, options] of set) written.cookies.set(name, value, options)
+			for (const [name, value, options] of mine) written.cookies.set(name, value, options)
 			const cookies = written.headers.getSetCookie()
 			try {
 				for (const cookie of cookies) response.headers.append("set-cookie", cookie)
@@ -406,6 +441,18 @@ export function storyloco({
 		}
 
 		if (!set.length && !handed && !live && !request.headers.has(LIVE_HEADER)) return carry_on()
+		// handed draft mode on Vercel: the page is asked for as a request that carries it, which
+		// is what Vercel's cache of prerendered pages goes by. That request comes back through
+		// here with Next's cookie its own, so it's handed nothing; marked, so it's never asked twice
+		const asks = request.method === "GET" || request.method === "HEAD"
+		if (handed && asks && env("VERCEL") && !request.headers.has(AGAIN)) {
+			const shown = await again(request)
+			if (shown) {
+				// what that request was told to keep, this one needn't say twice
+				const told = new Set(shown.headers.getSetCookie().map((cookie) => cookie.split("=")[0]))
+				return answer(shown, told)
+			}
+		}
 		return on()
 	}
 }
