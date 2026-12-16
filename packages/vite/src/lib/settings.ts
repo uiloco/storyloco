@@ -1,10 +1,7 @@
 import { StoryblokClient } from "./storyblok.svelte.js"
+import { env, staging_of } from "./site.js"
 
-/** Where sign-in, the editor's operations and a space's Storyblok grant live */
-export const MOXY = "https://moxy.uilo.co"
-
-export const env = (name: string) =>
-	(globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env[name]
+export { MOXY, env } from "./site.js"
 
 /** A setting from SvelteKit's env, where the site's .env lives; process.env alone misses it in development */
 export async function setting(name: string) {
@@ -31,15 +28,4 @@ export async function site_token() {
  * localhost, a Vercel preview deployment, or a `next.` or `staging.` subdomain. `STORYLOCO_STAGING`
  * (`true` or `false`) says so either way, for a staging site that's none of those
  */
-export async function staging(url: URL) {
-	const said = await setting("STORYLOCO_STAGING")
-	if (said) return said === "true" || said === "1"
-	const host = url.hostname
-	return (
-		host === "localhost" ||
-		host === "127.0.0.1" ||
-		host.endsWith(".localhost") ||
-		/^(next|staging)\./.test(host) ||
-		(await setting("VERCEL_ENV")) === "preview"
-	)
-}
+export const staging = (url: URL) => staging_of(url, setting)

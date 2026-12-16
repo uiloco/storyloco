@@ -16,3 +16,34 @@ export async function resolve_entry(root: string, entry?: string | false) {
 		throw error
 	}
 }
+
+const exists = (file: string) =>
+	stat(file).then(
+		() => true,
+		() => false
+	)
+
+/** Whether a project keeps its code in `src`, as SvelteKit's do and Next's may */
+export const has_src = (root: string) => exists(path.join(root, "src"))
+
+/** A Next project that keeps `app` (or `pages`) at its root, and so its schema beside it */
+export const is_flat = async (root: string) =>
+	!(await has_src(root)) &&
+	((await exists(path.join(root, "app"))) || (await exists(path.join(root, "pages"))))
+
+/**
+ * The entry a command reads without a bundler to say where the project's root is: the one named,
+ * or the conventional one, which is `schema.ts` beside `app` in a project with no `src`
+ */
+export async function find_entry(root: string, entry?: string | false) {
+	const found = await resolve_entry(root, entry)
+	if (found || entry !== undefined) return found
+	const beside = path.resolve(root, "schema.ts")
+	return !(await has_src(root)) && (await exists(beside)) ? beside : undefined
+}
+
+/** The aliases a schema's imports may use: SvelteKit's `$lib`, and the `@` a Next project starts with */
+export async function aliases(root: string) {
+	const base = (await has_src(root)) ? path.join(root, "src") : root
+	return { $lib: path.join(base, "lib"), "@": base }
+}

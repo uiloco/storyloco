@@ -12,6 +12,15 @@ import type { plugin_types } from "./plugins.js"
 
 /** Storyblok's helpers and types, with shorter names and the same inference. */
 export * from "@storyblok/schema"
+/**
+ * Every helper here under one name, for a block's file to import once.
+ *
+ * @example
+ * import { s, type Props } from "storyloco/schema"
+ *
+ * export const schema = s.block("hero", { headline: s.text({ required: true }), text: s.richtext() })
+ */
+export * as s from "./s.js"
 export {
 	defineSchema as schema,
 	defineSchema as define_schema,

@@ -6,35 +6,10 @@ import { load_local } from "./local.js"
 import { resolve_entry } from "./entry.js"
 import { generate_types } from "./generate.js"
 import { strip_schema } from "./strip.js"
+import { format_code } from "./format.js"
 
 const name = "vite-storyblok-schema"
 const logger = new Logger(name)
-
-/**
- * Formats generated code as a nicety, not a necessity. Prefers oxfmt if it's
- * installed, falls back to prettier if that happens to be around, and otherwise
- * leaves the code untouched. Never throws — formatting is entirely optional and
- * these tools are intentionally not hard dependencies.
- */
-async function format_code(filename: string, content: string): Promise<string> {
-	try {
-		const oxfmt = await import("oxfmt")
-		const { code } = await oxfmt.format(filename, content)
-		return code
-	} catch {
-		/* oxfmt not available — try the next option */
-	}
-
-	try {
-		const specifier = "prettier"
-		const prettier = await import(specifier)
-		return await prettier.format(content, { filepath: filename })
-	} catch {
-		/* prettier not available either — leave the code as-is */
-	}
-
-	return content
-}
 
 interface Options {
 	storyblok_personal_access_token?: string
@@ -168,7 +143,7 @@ export default function schema({
 	/** The space's components: from the schema in code where there is one, from the API otherwise. */
 	async function components(token: string, space_id: string) {
 		if (local_entry) {
-			const local = await load_local(local_entry, watch_file, alias)
+			const local = await load_local(local_entry, watch_file, alias, { root })
 			local_files = new Set([local_entry, ...local.dependencies.map((file) => path.resolve(file))])
 			watcher?.add([...local_files])
 			named = local.named

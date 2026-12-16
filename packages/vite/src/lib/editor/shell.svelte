@@ -21,6 +21,7 @@
 	import * as navigation from "$app/navigation"
 	import { page } from "$app/state"
 	import { app, being_edited, editor, navigated, set_kit } from "./client.js"
+	import { signin_shortcut } from "./shortcut.js"
 
 	let {
 		accent,
@@ -69,6 +70,11 @@
 			shown?.destroy()
 			shown = undefined
 		}
+	})
+
+	// a visitor has no badge to hear the shortcut that signs them in
+	$effect(() => {
+		if (!wanted) return signin_shortcut()
 	})
 
 	$effect(() => {

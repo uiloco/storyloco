@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises"
 import path from "node:path"
-import { load_local } from "./local.js"
-import { resolve_entry } from "./entry.js"
+import type { load_local } from "./local.js"
+import { load_project } from "./project.js"
 import { cli_version } from "./migrate.js"
 import { run_cli } from "./run.js"
 import { createInterface } from "node:readline/promises"
@@ -22,9 +22,12 @@ type Runner = (
 
 async function load(options: Options) {
 	const root = path.resolve(options.root ?? process.cwd())
-	const entry = await resolve_entry(root, options.entry)
-	if (!entry) throw new Error("No schema found at src/schema.ts. Pass --entry <file>.")
-	return { root, local: await load_local(entry, undefined, { $lib: path.join(root, "src/lib") }) }
+	const project = await load_project(root, options.entry)
+	if (!project)
+		throw new Error(
+			"No schema found: none at src/schema.ts or schema.ts, and no block defined beside its component. Pass --entry <file>."
+		)
+	return { root, local: project.local }
 }
 
 /**

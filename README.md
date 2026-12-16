@@ -28,6 +28,7 @@ A collection of slick Storyblok field plugins built with Svelte 5, TypeScript, a
 
 - **🎯 StoryblokClient** - Reactive wrapper for Storyblok with Svelte 5 integration
 - **🔧 Utilities** - `attrs` for wiring a block to the visual editor, plus `Block`, `editable`, and `richtext`
+- **⚛️ React and Next.js** - The same client, blocks, server reads and in-place editor for an App Router site, from `storyloco/react` and `storyloco/next`
 
 ### Shared Components
 
@@ -50,6 +51,8 @@ which come with it. `@storyblok/svelte` isn't needed: `StoryblokClient`, `Block`
 `richtext` cover what a site used it for. A site that has it anyway needs version 8, whose
 `onStoryblokEditorEvent` then shares the one bridge with `client.connect()`. Version 7's
 `StoryblokComponent` and `useStoryblokApi` no longer see what the client registered.
+
+A React site needs none of the Svelte side: see [Use with React and Next.js](#use-with-react-and-nextjs).
 
 ## 🎯 Usage
 
@@ -853,6 +856,345 @@ storyloco({
 })
 ```
 
+### Use with React and Next.js
+
+Everything above has a React twin. `storyloco/react` is the client, the blocks and what they
+spread; `storyloco/next` is the server's reads, the editor and the cache, for the App Router
+(Next 15.1 or 16, React 19). Neither needs Svelte, SvelteKit or Vite installed:
+
+```bash
+npm install storyloco storyblok-js-client
+```
+
+Six small files set it up, and after them a block is one file: its component and its schema.
+
+**`next.config.ts`**, wrapped:
+
+```typescript
+import { storyloco } from 'storyloco/next/config'
+
+export default storyloco({
+	// your own config, as it was
+})
+```
+
+It writes the component types as `next dev` and `next build` start (and as the schema changes,
+in development), keeps each block's `schema` out of what's shipped, and notes what the host says
+of the deployment.
+
+**`lib/storyblok.ts`**, the client and the components its blocks render through: every file in
+`blocks`, each the block it's named for:
+
+```typescript
+import { StoryblokClient } from 'storyloco/react'
+
+export const client = new StoryblokClient({
+	// the token is STORYBLOK_ACCESS_TOKEN unless one is passed
+	components: import.meta.glob('../blocks/*.tsx', { eager: true }),
+	relations: ['article.author']
+})
+```
+
+`blocks/hero.tsx` renders `hero`, and `FeatureGrid.tsx` or `feature-grid.tsx` renders
+`feature_grid`, through the file's default export or the one named for the block. The glob is
+Turbopack's, in Next 16; with webpack or Next 15, name them: `components: { page: Page, hero: Hero }`.
+
+**`lib/storyblok.server.ts`**, the reads, at the version each request is owed, and the two
+components a site renders with:
+
+```typescript
+import { setup } from 'storyloco/next'
+import { client } from './storyblok'
+
+export const storyblok = setup(client)
+export const { EditBar, Story } = storyblok
+```
+
+**`proxy.ts`** (`middleware.ts` before Next 16, exporting it as `middleware`), which tells
+editors and previews from visitors before a page is reached:
+
+```typescript
+import { storyloco } from 'storyloco/next/proxy'
+
+export const proxy = storyloco()
+
+export const config = {
+	matcher: ['/((?!api|_next/static|_next/image|favicon.ico|sitemap.xml|robots.txt).*)']
+}
+```
+
+**`app/api/storyloco/[...path]/route.ts`**, where everything under `/__storyloco` is answered:
+signing in and out, shared drafts, the editor's files and Storyblok's webhook:
+
+```typescript
+import { storyblok } from '@/lib/storyblok.server'
+
+export const { GET, POST } = storyblok.handlers
+```
+
+**`app/layout.tsx`**, with the edit bar once, after the page:
+
+```tsx
+import { EditBar } from '@/lib/storyblok.server'
+
+export default function Layout({ children }: { children: React.ReactNode }) {
+	return (
+		<html lang="en">
+			<body>
+				{children}
+				<EditBar />
+			</body>
+		</html>
+	)
+}
+```
+
+Then a page is a read and a `Story`:
+
+```tsx
+// app/[[...slug]]/page.tsx
+import { Story, storyblok } from '@/lib/storyblok.server'
+
+type Props = { params: Promise<{ slug?: Array<string> }> }
+
+export default async function Page({ params }: Props) {
+	const { slug } = await params
+	// a missing story is notFound()
+	return <Story story={await storyblok.story(slug?.join('/') || 'home')} />
+}
+```
+
+`Story` renders the story through its content type's component and tells the editor which story
+the page shows. Its two halves are there for a page that lays a story out its own way:
+`<Block blok={story.content} />` from `storyloco/react`, and `<storyblok.Connect story={story} />`.
+
+A block is its schema and the component that takes its `blok`, in one file:
+
+```tsx
+// blocks/hero.tsx
+import { attrs, image, link_attrs, Blocks, RichText, Video } from 'storyloco/react'
+import { s, type Props } from 'storyloco/schema'
+
+export const schema = s.block('hero', {
+	headline: s.text({ required: true }),
+	photo: s.asset(),
+	text: s.richtext(),
+	link: s.link(),
+	label: s.text(),
+	film: s.mux(),
+	columns: s.bloks(['column'])
+})
+
+export function Hero({ blok }: Props<'hero'>) {
+	return (
+		<section {...attrs(blok)}>
+			<h1>{blok.headline}</h1>
+			<img {...image(blok.photo, { width: 1200, height: 675 })} alt={blok.photo?.alt ?? ''} />
+			<RichText doc={blok.text} className="prose" />
+			<a {...link_attrs(blok.link)}>{blok.label}</a>
+			<Video video={blok.film} />
+			<Blocks bloks={blok.columns} />
+		</section>
+	)
+}
+```
+
+That file is the whole block. Saving it types `Props<'hero'>` from the schema above it, the
+glob registers the component, and `storyloco schema push` sends the block to the space. The
+`schema` never reaches a visitor: it's read from the file without running the component, and
+taken out of what Next builds, with whatever only it used. See
+[Schemas beside their components](#schemas-beside-their-components).
+
+`s` is every schema helper under one name, so a field's helper never shares a name with what
+renders it; each is importable by its own name too (`block`, `text`, `richtext`…).
+
+`attrs(blok)` is what makes a block clickable in the Visual Editor and on the site, plus its
+`id` when the block has an `anchor`. `image()` gives `src`, `srcSet`, `sizes`, the dimensions and
+the focus point, to spread onto an `<img>`; `Video` is a `<video>` playing a Mux field's stream.
+
+`RichText` renders a rich text field as elements, the same markup `richtext()` writes as HTML: a
+block embedded in the text renders through its own component, and `components` hands any kind
+of node or mark to one of the site's, `<RichText doc={blok.text} components={{ link: SiteLink }} />`
+for links through `next/link`, say. It adds no element of its own unless it's given a `className`
+or another attribute, and then it's a `div`, or `as`.
+
+`Block` and `Blocks` work in Server and Client Components alike, and a block is a Server
+Component unless its file says `'use client'`.
+
+`storyblok.story`, `find`, `stories`, `all`, `links`, `sitemap` and the callable
+`storyblok()` are as [Read Content on the Server](#read-content-on-the-server) describes them,
+typed from the schema in the same way.
+
+The helpers that aren't Svelte's work as they are: `storyloco/seo`, `storyloco/sitemap`,
+`storyloco/currency/utils` and every field's types. A page's metadata, from its SEO field:
+
+```tsx
+import type { Metadata } from 'next'
+import { canonical_url, robots } from 'storyloco/seo'
+
+export async function generateMetadata({ params }: Props): Promise<Metadata> {
+	const { slug } = await params
+	const story = await storyblok.find(slug?.join('/') || 'home')
+	const seo = story?.content.seo
+	return {
+		title: seo?.title || story?.name,
+		description: seo?.description,
+		robots: robots(seo),
+		alternates: { canonical: canonical_url('https://example.com', `/${slug?.join('/') ?? ''}`, seo?.canonical) }
+	}
+}
+```
+
+#### Versions, and what's cached
+
+Visitors get published content from pages Next builds once and shares: a read outside draft
+mode never looks at the request, so a page stays static (or ISR, or whatever its route says).
+Drafts are for someone signed in to edit, a guest a draft is shared with, a preview the Visual
+Editor signed, a staging deployment, and `next dev`. The proxy turns Next's draft mode on for those, and off again when they're gone, so
+there's no preview route to write and nothing to configure in Storyblok beyond the site's URL.
+`await storyblok.version()` is the version a request is owed, and `await storyblok.editor()`
+who's signed in, if a page wants either.
+
+Every published read is tagged, and **publishing revalidates the tag**: by itself for a publish
+made through the edit bar, and for publishes made in Storyblok through a webhook pointed at
+`https://<site>/__storyloco/purge`, as [Cache at the CDN](#cache-at-the-cdn) describes (the
+secret is `STORYBLOK_WEBHOOK_SECRET`). After changing anything else visitors see, call
+`storyblok.purged()` from a route handler or a Server Action.
+
+With `cacheComponents`, a read inside `'use cache'` can't ask who's looking, so ask outside and
+pass the version in. `storyblok.tags` is what the webhook revalidates:
+
+```tsx
+import { cacheTag } from 'next/cache'
+
+async function read(slug: string, version: 'draft' | 'published') {
+	'use cache'
+	cacheTag(...storyblok.tags)
+	return storyblok.find(slug, { version })
+}
+
+const story = await read(slug, await storyblok.version())
+```
+
+**Staging** is a deployment the host itself calls something other than the live one, where
+anyone may switch to the drafts from the badge: a Vercel preview, a Netlify deploy preview or
+branch deploy, a Railway environment named `staging` or `preview` or made for a pull request, and
+a Cloudflare build of a branch that isn't a production one by its name: `main`, `master`,
+`production`, `prod`, `live`, `release` or `trunk` (which the config in `next.config.ts` notes as
+the site is built, the only time Cloudflare says). There's nothing to set, and a deployment no
+host says anything about is the live site. It's never judged from the request's hostname, which
+is whatever a request claims. `STORYLOCO_STAGING` (`true` or `false`) says so outright, for a
+production branch by another name, say.
+
+**Inside Storyblok's Visual Editor**, a preview is shown by the signature Storyblok puts on its
+address, so it works in a browser that blocks cross-site cookies, as Safari does: the proxy hands
+the page its draft mode, and the signature stays on the address as links are followed. Nothing's
+asked of the browser. Where it does keep cookies, the preview's own is partitioned and lasts
+twelve hours; where it doesn't, Storyblok's signature is good for one, and loading the story
+again in Storyblok signs another.
+
+#### Edit on the site
+
+[Edit on the Site](#edit-on-the-site) applies as it stands: the Site Editor app in the space,
+⌘⇧E (or `/admin`) to sign in, the badge in the corner, Publish, shared drafts. Two ways for a
+page to take part:
+
+- **Rendered on the server**, as above. `Story` tells the editor which story the page shows
+  (through `Connect`, which renders nothing, and for visitors sends nothing). A change shows
+  when it's saved: the page is rendered again in place, keeping its client state.
+- **Live as it's typed.** Pass the story to a Client Component and render it through `useStory`,
+  and every keystroke in the editor, or in Storyblok's Visual Editor, is on the page at once:
+
+```tsx
+// components/story.tsx
+'use client'
+import '@/lib/storyblok' // the client and its components, in the browser too
+import { Block, useStory, type Story } from 'storyloco/react'
+
+export function StoryView({ story }: { story: Story }) {
+	return <Block blok={useStory(story).content} />
+}
+```
+
+Its blocks are then Client Components. Both can live in one site, page by page.
+
+For a block that behaves differently while it's being edited:
+
+```tsx
+'use client'
+import { useEditing, useEditor, useUnlessEditing } from 'storyloco/react'
+
+const editing = useEditing() // true in edit mode, and inside Storyblok's Visual Editor
+const { user, story } = useEditor() // who's signed in, and the page's story with its publish status
+const carousel = useUnlessEditing(node => start_carousel(node)) // a ref callback, left off while editing
+```
+
+`signin()`, `signout()`, `set_editing()` and `publish()` are there for a site's own controls,
+and the edit bar takes the same `--editor-*` custom properties, or
+`<EditBar accent="var(--brand)" />`. The components are on `storyblok` too, for a site that
+would rather write `<storyblok.EditBar />`.
+
+#### Options
+
+```typescript
+// proxy.ts
+storyloco({
+	// ways in to edit mode: paths the site has no page at, or a ?param on any page
+	entry: ['/admin', '?edit'],
+	// redirects from the space's `redirects` datasource (or the one named), live within a minute
+	redirects: true,
+	// the site's own proxy, for every request storyloco has nothing to say about
+	next: request => (request.nextUrl.pathname.startsWith('/account') ? guard(request) : undefined),
+	// where the route handler is, when it isn't app/api/storyloco
+	handlers: '/api/storyloco'
+})
+
+// lib/storyblok.server.ts
+setup(client, {
+	space: '123456', // STORYBLOK_SPACE_ID, or else the one the token reads from
+	purge: { secret, tags: ['storyloco'], actions } // or false, for a site that revalidates by itself
+})
+```
+
+#### Schemas beside their components
+
+A block's file exports its `schema` beside its component, as above, and that's all a schema in
+code takes: no file listing the blocks, and no Vite to install. Any `.tsx`, `.jsx` or `.ts` file
+in the project that exports a `schema` built with `storyloco/schema` is a block; a block with no
+component of its own, or shared fields, can live in a `.ts` file beside the others.
+
+- **Types.** `storyloco()` in `next.config.ts` writes `lib/components.schema.ts` (`src/lib` in a
+  project with `src`), which types `Props<'hero'>` and every `content_type` read. It's written
+  again as a block is saved in development. `storyloco(config, { types: { out, entry } })` moves
+  it, and `{ types: false }` leaves it to `storyloco schema generate` (`--watch` to keep going).
+- **The space.** `storyloco schema check` validates the blocks offline, and `storyloco schema push`
+  sends them to the space (`--dry-run` first).
+- **What's shipped.** The schema is taken out of each component as Next builds it, by a loader
+  the config adds (for Turbopack in Next 16, and for webpack), so a Client Component doesn't carry
+  the schema builders to the browser. Without it a site still works, with them in its bundle.
+
+A file's schema is read by parsing it, never by running it, so a component may use hooks,
+`'use client'`, or anything else beside its schema. What the schema itself uses is kept with it:
+its imports, and constants declared above it.
+
+A project that would rather list its blocks keeps a `schema.ts` beside `app` (or
+`src/schema.ts`), as [a schema defined in code](#storyblok-schema-plugin) describes, and that
+file is then the schema. With neither, the types come from the space itself, given
+`STORYBLOK_PERSONAL_ACCESS_TOKEN` and `STORYBLOK_SPACE_ID`.
+
+#### Redirects
+
+`storyloco({ redirects: true })` in `proxy.ts` serves the redirects kept in the space's
+`redirects` datasource, matched as the [Redirects plugin](#storyblok-redirects-plugin) matches
+them: exact entries, `*` wildcards, and entries limited to one domain. There's nothing to build
+in: the list is read on a server's first request and refreshed behind the scenes once a minute
+old, so a redirect an editor adds is live without a deploy, and a Storyblok that can't be
+reached leaves the last list in place.
+
+Each refresh counts against the space's API requests, so a site whose redirects rarely change
+can keep its list longer, as the SvelteKit hook can: `redirects: { refresh_every: '2hr' }`, with
+`datasource` beside it for one that isn't called `redirects`.
+
 ### Use Shared Components
 
 ```typescript
@@ -952,7 +1294,8 @@ export default schema({ blocks: { page, hero } })
 ```
 
 The helpers are `schema`, `block`, `field`, `folder`, `datasource`, and `field_plugin`, with
-`hide_when` and `required_when` for conditions. Upstream types and original helper names remain
+`hide_when` and `required_when` for conditions, each also under the one name `s`
+(`import { s } from 'storyloco/schema'`, then `s.block(…)`, `s.text()`). Upstream types and original helper names remain
 available. For a named export, use `import { define_schema } from 'storyloco/schema'` followed by
 `export const schema = define_schema({ blocks: { page, hero } })`.
 

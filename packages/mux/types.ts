@@ -618,4 +618,6 @@ export type VimeoVideo = {
 }
 
 // plays a `Video` in a `<video>`; the site's side of the package, in `packages/vite`, builds it
-export { video, stream, type StreamOptions, type Streamable } from '../vite/src/lib/stream.js'
+export { stream, type StreamOptions, type Streamable } from '../vite/src/lib/player.js'
+// Svelte's own, declared apart: a React site reads these types too, and has no Svelte to read it with
+export { video } from './video.js'

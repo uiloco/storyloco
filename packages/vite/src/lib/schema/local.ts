@@ -1,10 +1,11 @@
-import { runnerImport, type AliasOptions, type Plugin } from "vite"
+import type { AliasOptions, Plugin } from "vite"
 import { readFile } from "node:fs/promises"
 import { validateSchema, type SchemaLike } from "@storyblok/schema"
 import path from "node:path"
 import { plugin_types } from "./plugins.js"
 import { in_scope, owner_tag, type Scope } from "./scope.js"
-import { schema_module } from "./strip.js"
+import { component_schema, schema_module } from "./strip.js"
+import { component_parser, vite_of } from "./vite.js"
 
 /**
  * A space's schema defined in code with `@storyblok/schema` (`defineSchema`, `defineBlock`,
@@ -159,6 +160,66 @@ const svelte_module: Plugin = {
 	},
 }
 
+/** The blocks found beside their components as one schema: each file's `schema` is one block */
+function together(found: NonNullable<Loaded["found"]>): LocalSchema {
+	const blocks: Record<string, LocalBlock> = {}
+	const from = new Map<string, string>()
+	for (const [file, block] of found) {
+		if (!block || typeof block.name !== "string" || !Array.isArray(block.fields))
+			throw new Error(
+				`${file} exports a \`schema\` that isn't a block: export what \`block()\` returns, one block to a file`
+			)
+		const other = from.get(block.name)
+		if (other) throw new Error(`${file} and ${other} both define the block "${block.name}"`)
+		from.set(block.name, file)
+		blocks[block.name] = block
+	}
+	return { blocks }
+}
+
+/**
+ * A React component's file, where it can export its `block()` as a Svelte component's module
+ * script can, so an entry can import or glob `.tsx` files. Only `schema` and what it uses are
+ * served, so nothing of the component runs: not its hooks, its stylesheet, or what it imports
+ * that only the app can resolve. A file with no schema gives what it exports apart from its
+ * components, for a schema built from a list that's kept beside one.
+ */
+const component_module: Plugin = {
+	name: "storyloco-schema-component",
+	async load(id) {
+		const [file, query] = id.split("?")
+		if (!/\.[jt]sx$/.test(file) || file.includes("/node_modules/")) return null
+		if (query !== "schema&lang.ts")
+			return `export * from ${JSON.stringify(`${file}?schema&lang.ts`)}`
+		return component_schema(await readFile(file, "utf8"), component_parser(file))
+	},
+}
+
+/** The module the blocks found beside their components are gathered in, when no entry lists them */
+const COLOCATED = "virtual:storyloco-colocated"
+
+/** `COLOCATED`'s code: every file's `schema`, keyed by its file for what's said of it */
+const gathered = (files: Array<string>) =>
+	[
+		...files.map((file, i) => `import * as m${i} from ${JSON.stringify(file)}`),
+		`export const found = [${files.map((file, i) => `[${JSON.stringify(file)}, m${i}.schema]`).join(", ")}]`,
+	].join("\n")
+
+type Loaded = {
+	schema?: LocalSchema
+	default?: LocalSchema
+	scope?: Folder | ReadonlyArray<Folder>
+	tag?: string
+	found?: Array<[file: string, block: LocalBlock | undefined]>
+}
+
+export type LoadOptions = {
+	/** The project, whose own Vite reads the schema where it has one */
+	root?: string
+	/** Blocks defined beside their components, in place of an entry that lists them */
+	colocated?: Array<string>
+}
+
 /**
  * The schema entry's components, and the files it was read from (for a dev server to watch).
  * The entry exports the `defineSchema` result as `schema` or as its default.
@@ -166,64 +227,71 @@ const svelte_module: Plugin = {
 export async function load_local(
 	entry: string,
 	on_file?: (file: string, watch?: boolean) => void,
-	alias: AliasOptions = { $lib: path.resolve(path.dirname(entry), "lib") }
+	alias: AliasOptions = { $lib: path.resolve(path.dirname(entry), "lib") },
+	{ root, colocated }: LoadOptions = {}
 ) {
 	const loaded_files = new Set<string>()
+	const vite = await vite_of(root)
 
-	const { module, dependencies } = await runnerImport<{
-		schema?: LocalSchema
-		default?: LocalSchema
-		scope?: Folder | ReadonlyArray<Folder>
-		tag?: string
-	}>(entry, {
-		resolve: { alias },
-		plugins: [
-			{
-				name: "storyloco-schema-dependencies",
-				enforce: "pre",
+	const { module: loaded, dependencies } = await vite.runnerImport<Loaded>(
+		colocated ? COLOCATED : entry,
+		{
+			resolve: { alias },
+			plugins: [
+				{
+					name: "storyloco-schema-dependencies",
+					enforce: "pre",
 
-				async resolveId(id, importer) {
-					if (
-						!on_file ||
-						!importer ||
-						!loaded_files.has(importer.split("?")[0]) ||
-						!id.startsWith(".")
-					)
-						return null
+					async resolveId(id, importer) {
+						if (
+							!on_file ||
+							!importer ||
+							!loaded_files.has(importer.split("?")[0]) ||
+							!id.startsWith(".")
+						)
+							return null
 
-					const resolved = await this.resolve(id, importer, { skipSelf: true })
-					if (resolved) return resolved
+						const resolved = await this.resolve(id, importer, { skipSelf: true })
+						if (resolved) return resolved
 
-					// An unresolved extensionless import never reaches load with its future filename.
-					const base = path.resolve(path.dirname(importer.split("?")[0]), id.split("?")[0])
-					on_file(path.dirname(base))
-					on_file(base, false)
+						// An unresolved extensionless import never reaches load with its future filename.
+						const base = path.resolve(path.dirname(importer.split("?")[0]), id.split("?")[0])
+						on_file(path.dirname(base))
+						on_file(base, false)
 
-					if (!path.extname(base)) {
-						for (const extension of this.environment.config.resolve.extensions) {
-							on_file(base + extension, false)
-							on_file(path.join(base, "index" + extension), false)
+						if (!path.extname(base)) {
+							for (const extension of this.environment.config.resolve.extensions) {
+								on_file(base + extension, false)
+								on_file(path.join(base, "index" + extension), false)
+							}
 						}
-					}
 
-					return null
+						return null
+					},
+
+					load(id) {
+						// Register files before parsing/evaluating them: runnerImport only returns
+						// its dependency list on success, but broken imports need watching too.
+						const file = id.split("?")[0]
+						if (path.isAbsolute(file)) {
+							loaded_files.add(file)
+							on_file?.(file)
+						}
+						return null
+					},
 				},
-
-				load(id) {
-					// Register files before parsing/evaluating them: runnerImport only returns
-					// its dependency list on success, but broken imports need watching too.
-					const file = id.split("?")[0]
-					if (path.isAbsolute(file)) {
-						loaded_files.add(file)
-						on_file?.(file)
-					}
-					return null
+				svelte_module,
+				component_module,
+				{
+					name: "storyloco-schema-colocated",
+					resolveId: (id) => (id === COLOCATED ? `\0${COLOCATED}` : null),
+					load: (id) => (id === `\0${COLOCATED}` ? gathered(colocated ?? []) : null),
 				},
-			},
-			svelte_module,
-		],
-	})
+			],
+		}
+	)
 
+	const module = colocated ? { ...loaded, schema: together(loaded.found ?? []) } : loaded
 	const exported = module.schema ?? module.default
 	if (!exported?.blocks)
 		throw new Error(`${entry} exports no schema: export the defineSchema result as \`schema\``)

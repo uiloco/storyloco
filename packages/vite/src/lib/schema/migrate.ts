@@ -1,6 +1,6 @@
 import { cp, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
-import { default_entry } from "./entry.js"
+import { default_entry, is_flat } from "./entry.js"
 import { run_cli } from "./run.js"
 import { known_plugins } from "./plugins.js"
 
@@ -73,7 +73,9 @@ async function update_imports(directory: string): Promise<void> {
 /** Export into staging first, so failed exports never become the default schema. */
 export async function migrate(options: Options, runner: Runner = run) {
 	const root = path.resolve(options.root ?? process.cwd())
-	const entry = path.resolve(root, options.entry ?? default_entry)
+	// where a project's code is: a Next site with no `src` keeps its schema beside `app`
+	const conventional = (await is_flat(root)) ? "schema.ts" : default_entry
+	const entry = path.resolve(root, options.entry ?? conventional)
 	if (!entry.endsWith(".ts")) throw new Error("--entry must be a TypeScript (.ts) file")
 	if (!/^\d+$/.test(options.space)) throw new Error("--space must be a numeric Storyblok space ID")
 

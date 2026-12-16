@@ -59,7 +59,7 @@ export function folders(space: Space) {
 }
 
 /** The Management API's host for a region */
-const HOSTS: Record<string, string> = {
+export const HOSTS: Record<string, string> = {
 	eu: "mapi.storyblok.com",
 	us: "api-us.storyblok.com",
 	ca: "api-ca.storyblok.com",
