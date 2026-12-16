@@ -9,7 +9,10 @@
 		"typescript",
 		"tailwind",
 		"cms",
-		"headless"
+		"headless",
+		"react",
+		"nextjs",
+		"sveltekit"
 	],
 	"license": "MIT",
 	"repository": {
@@ -21,6 +24,7 @@
 	"files": [
 		"src",
 		"packages/mux/types.ts",
+		"packages/mux/video.d.ts",
 		"packages/heading/types.ts",
 		"packages/plans/types.ts",
 		"packages/link/types.ts",

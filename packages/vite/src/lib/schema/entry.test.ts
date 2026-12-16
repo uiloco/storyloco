@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test"
 import { mkdtemp, mkdir, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { resolve_entry } from "./entry.js"
+import { aliases, find_entry, is_flat, resolve_entry } from "./entry.js"
 import { load_local } from "./local.js"
 
 const roots: string[] = []
@@ -58,4 +58,28 @@ test("loads default and named exports and tracks edits to imported blocks", asyn
 		'import { hero } from "./hero.ts"; export const schema = { blocks: { hero } }'
 	)
 	expect((await load_local(entry)).components[0].schema.title.type).toBe("textarea")
+})
+
+test("a project with no src keeps its schema, and its aliases, at the root", async () => {
+	const root = await mkdtemp(path.join(tmpdir(), "storyloco-entry-"))
+	roots.push(root)
+	{
+		expect(await find_entry(root)).toBeUndefined()
+		await writeFile(path.join(root, "schema.ts"), "export default { blocks: {} }")
+		expect(await find_entry(root)).toBe(path.join(root, "schema.ts"))
+		expect(await find_entry(root, false)).toBeUndefined()
+		expect(await aliases(root)).toEqual({ $lib: path.join(root, "lib"), "@": root })
+		expect(await is_flat(root)).toBe(false)
+		await mkdir(path.join(root, "app"))
+		expect(await is_flat(root)).toBe(true)
+
+		// with a src, a schema.ts at the root is something else's: a database's, say
+		await mkdir(path.join(root, "src"))
+		expect(await find_entry(root)).toBeUndefined()
+		expect(await is_flat(root)).toBe(false)
+		expect(await aliases(root)).toEqual({
+			$lib: path.join(root, "src/lib"),
+			"@": path.join(root, "src"),
+		})
+	}
 })
