@@ -2,12 +2,12 @@
 // a block's file without its `schema`, as `schema_strip.js` has it
 
 /**
- * @this {{ async(): (error: unknown, source?: string) => void, resourcePath: string, rootContext?: string }}
+ * @this {{ async(): (error: unknown, source?: string) => void, resourcePath: string }}
  * @param {string} source
  */
 module.exports = function schema_loader(source) {
 	const done = this.async()
 	import("./schema_strip.js")
-		.then(({ stripped }) => stripped(source, this.resourcePath, this.rootContext))
+		.then(({ stripped }) => stripped(source, this.resourcePath))
 		.then((out) => done(null, out), done)
 }

@@ -44,10 +44,18 @@ export async function staging_of(
 const RAILWAY = /^(staging|preview)$|(^|-)pr-\d+$/i
 
 /**
+ * The branches a live site is built from. Cloudflare says which branch a build is of and not
+ * whether it's the production one, so a branch by any of these names is taken for it: a site's
+ * drafts are never shown to everyone for the name its main branch happens to have
+ */
+const PRODUCTION = /^(main|master|production|prod|live|release|trunk)$/i
+
+/**
  * Whether a deployment is a site's staging, by what its host says of the deployment itself:
  * a Vercel preview, a Netlify deploy preview or branch deploy, a Railway environment named for
- * staging, or a Cloudflare build of a branch other than `main`. Undefined where no host says
- * anything, which is a live site's answer too.
+ * staging, or a Cloudflare build of a branch that isn't a production one by its name (`main`,
+ * `master`, `production` and the like). Undefined where no host says anything, which is a live
+ * site's answer too.
  *
  * Never by the request: a hostname is whatever a visitor's request claims it is.
  */
@@ -60,7 +68,7 @@ export function deployment(get: (name: string) => string | undefined): boolean |
 	if (railway) return RAILWAY.test(railway)
 	// Cloudflare says which branch only as a site is built: `storyloco/next/config` keeps the answer
 	const branch = get("CF_PAGES_BRANCH") ?? get("WORKERS_CI_BRANCH")
-	if (branch) return branch !== "main"
+	if (branch) return !PRODUCTION.test(branch)
 	return undefined
 }
 

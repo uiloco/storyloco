@@ -181,18 +181,19 @@ function together(found: NonNullable<Loaded["found"]>): LocalSchema {
  * A React component's file, where it can export its `block()` as a Svelte component's module
  * script can, so an entry can import or glob `.tsx` files. Only `schema` and what it uses are
  * served, so nothing of the component runs: not its hooks, its stylesheet, or what it imports
- * that only the app can resolve.
+ * that only the app can resolve. A file with no schema gives what it exports apart from its
+ * components, for a schema built from a list that's kept beside one.
  */
-const component_module = (vite: Awaited<ReturnType<typeof vite_of>>): Plugin => ({
+const component_module: Plugin = {
 	name: "storyloco-schema-component",
 	async load(id) {
 		const [file, query] = id.split("?")
 		if (!/\.[jt]sx$/.test(file) || file.includes("/node_modules/")) return null
 		if (query !== "schema&lang.ts")
 			return `export * from ${JSON.stringify(`${file}?schema&lang.ts`)}`
-		return component_schema(await readFile(file, "utf8"), component_parser(vite, file))
+		return component_schema(await readFile(file, "utf8"), component_parser(file))
 	},
-})
+}
 
 /** The module the blocks found beside their components are gathered in, when no entry lists them */
 const COLOCATED = "virtual:storyloco-colocated"
@@ -280,7 +281,7 @@ export async function load_local(
 					},
 				},
 				svelte_module,
-				component_module(vite),
+				component_module,
 				{
 					name: "storyloco-schema-colocated",
 					resolveId: (id) => (id === COLOCATED ? `\0${COLOCATED}` : null),

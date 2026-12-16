@@ -1079,11 +1079,12 @@ const story = await read(slug, await storyblok.version())
 **Staging** is a deployment the host itself calls something other than the live one, where
 anyone may switch to the drafts from the badge: a Vercel preview, a Netlify deploy preview or
 branch deploy, a Railway environment named `staging` or `preview` or made for a pull request, and
-a Cloudflare build of a branch other than `main` (which the config in `next.config.ts` notes as
+a Cloudflare build of a branch that isn't a production one by its name: `main`, `master`,
+`production`, `prod`, `live`, `release` or `trunk` (which the config in `next.config.ts` notes as
 the site is built, the only time Cloudflare says). There's nothing to set, and a deployment no
 host says anything about is the live site. It's never judged from the request's hostname, which
 is whatever a request claims. `STORYLOCO_STAGING` (`true` or `false`) says so outright, for a
-production branch that isn't `main`, say.
+production branch by another name, say.
 
 **Inside Storyblok's Visual Editor**, a preview is shown by the signature Storyblok puts on its
 address, so it works in a browser that blocks cross-site cookies, as Safari does: the proxy hands

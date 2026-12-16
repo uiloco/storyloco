@@ -1,5 +1,5 @@
 import { may_hold_schema, strip_component_schema } from "../schema/strip.js"
-import { component_parser, vite_of } from "../schema/vite.js"
+import { component_parser } from "../schema/vite.js"
 
 /*
  * What `storyloco/next/config` has the bundler run a block's file through: the component without
@@ -7,11 +7,13 @@ import { component_parser, vite_of } from "../schema/vite.js"
  * take the schema builders, and the validation behind them, to every visitor of a Client Component
  */
 
-let vite: ReturnType<typeof vite_of> | undefined
-
 /** A component's source as the site is built from it: whole, unless it holds a block's schema */
-export async function stripped(source: string, file: string, root?: string): Promise<string> {
+export async function stripped(source: string, file: string): Promise<string> {
 	if (!may_hold_schema(source)) return source
-	const parse = component_parser(await (vite ??= vite_of(root)), file)
-	return strip_component_schema(source, parse) ?? source
+	try {
+		return strip_component_schema(source, component_parser(file)) ?? source
+	} catch {
+		// a file that doesn't parse is Next's to report, with the place in it
+		return source
+	}
 }

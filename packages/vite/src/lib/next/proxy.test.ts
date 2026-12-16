@@ -67,6 +67,15 @@ describe("deployment", () => {
 		expect(of({ WORKERS_CI_BRANCH: "main" })).toBe(false)
 	})
 
+	test("a Cloudflare build of a branch a live site is built from, by any of its names, is live", () => {
+		for (const branch of ["main", "master", "production", "prod", "live", "release", "trunk"]) {
+			expect(of({ WORKERS_CI_BRANCH: branch })).toBe(false)
+			expect(of({ CF_PAGES_BRANCH: branch })).toBe(false)
+		}
+		for (const branch of ["staging", "feature/main", "main-redesign", "develop"])
+			expect(of({ WORKERS_CI_BRANCH: branch })).toBe(true)
+	})
+
 	test("a Railway environment is staging only by a name that says so", () => {
 		for (const name of ["staging", "Preview", "pr-12", "site-pr-123"])
 			expect(of({ RAILWAY_ENVIRONMENT_NAME: name })).toBe(true)

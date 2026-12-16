@@ -86,9 +86,16 @@ function names_used(root: unknown, skip: Array<Node>): Set<string> {
 			}
 			if (node.type === "Component" || NAMED.has(node.type))
 				used.add(String(node.name).split(".")[0])
-			// `<Card>` and `<Card.Title>` in JSX; an attribute's name counts too, which only keeps more
-			if (node.type === "JSXIdentifier" && !shadowed.has(node.name as string))
-				used.add(node.name as string)
+			// `<Card>` and `<Card.Title>` in JSX. Not `<section>`, which is the element and no import
+			// by that name, nor an attribute's name
+			if (node.type === "JSXIdentifier" && !shadowed.has(node.name as string)) {
+				const element =
+					(parent?.type === "JSXOpeningElement" || parent?.type === "JSXClosingElement") &&
+					key === "name" &&
+					/^[A-Z_$]/.test(node.name as string)
+				const object = parent?.type === "JSXMemberExpression" && key === "object"
+				if (element || object) used.add(node.name as string)
+			}
 			// a function's parameters and a nested block's declarations hide an import of that name
 			if (FUNCTIONS.has(node.type) || (node.type === "BlockStatement" && parent))
 				scope = new Set([...shadowed, ...declared(node)])
@@ -181,20 +188,34 @@ function top_level(node: Node): Set<string> {
 	return names
 }
 
+/** Whether a statement holds JSX, which a schema is read without anything to compile */
+function has_jsx(value: unknown): boolean {
+	if (!value || typeof value !== "object") return false
+	if (Array.isArray(value)) return value.some(has_jsx)
+	const node = value as Node
+	if (node.type === "JSXElement" || node.type === "JSXFragment") return true
+	return Object.entries(node).some(([key, child]) => key !== "parent" && has_jsx(child))
+}
+
 /**
- * A script with only its `export const schema` and what that uses: the imports and declarations
- * it names, and theirs in turn. Everything else between `start` and `end` is blanked, newlines
- * kept, so error positions are the file's own.
+ * A script with only the statements `wanted` and what they use: the imports and declarations
+ * they name, and theirs in turn, but for any `left` out. Everything else between `start` and
+ * `end` is blanked, newlines kept, so error positions are the file's own.
  */
-function schema_only(source: string, body: Array<Node>): string {
+function only(
+	source: string,
+	body: Array<Node>,
+	wanted: Array<Node>,
+	left: (node: Node) => boolean = () => false
+): string {
 	let out = source
-	const declaration = body.find((node) => top_level(node).has("schema"))
-	const used = declaration ? names_used({ module: declaration }, []) : new Set<string>()
-	const kept = new Set(declaration ? [declaration] : [])
+	const used = new Set<string>()
+	for (const node of wanted) for (const name of names_used({ module: node }, [])) used.add(name)
+	const kept = new Set(wanted)
 	for (let grew = true; grew;) {
 		grew = false
 		for (const node of body) {
-			if (kept.has(node) || node.type === "ImportDeclaration") continue
+			if (kept.has(node) || node.type === "ImportDeclaration" || left(node)) continue
 			if (![...top_level(node)].some((name) => used.has(name))) continue
 			kept.add(node)
 			for (const name of names_used({ module: node }, [])) used.add(name)
@@ -226,6 +247,14 @@ function schema_only(source: string, body: Array<Node>): string {
 	return out
 }
 
+/** A script with only its `export const schema` and what that uses */
+const schema_only = (source: string, body: Array<Node>) =>
+	only(
+		source,
+		body,
+		body.filter((node) => top_level(node).has("schema"))
+	)
+
 /**
  * A component's `<script module>` with only its `export const schema` and what that uses: the
  * imports and declarations it names, and theirs in turn. The rest of the script may need the app,
@@ -253,10 +282,15 @@ export const may_hold_schema = (source: string) => /\bexport\s+const\s+schema\b/
  * A React component's file with only its `export const schema` and what that uses. The component
  * itself, its hooks, stylesheets and `"use client"` are blanked, so the schema is read without
  * anything of the component running; what's left holds no JSX, and is TypeScript still.
+ *
+ * A file with no schema of its own is one a schema may be built from, a list of options kept
+ * beside a component say: it gives what it exports that holds no JSX, and what that uses.
  */
 export function component_schema(source: string, parse: Parse): string {
-	if (!may_hold_schema(source)) return ""
-	return schema_only(source, parse(source).body as Array<Node>)
+	const body = parse(source).body as Array<Node>
+	if (body.some((node) => top_level(node).has("schema"))) return schema_only(source, body)
+	const exported = body.filter((node) => node.type.startsWith("Export") && !has_jsx(node))
+	return only(source, body, exported, has_jsx)
 }
 
 /**

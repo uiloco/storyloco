@@ -49,9 +49,14 @@ function exported(module: Record<string, unknown>, name: string): BlokComponent 
  */
 export function registered(components: Components): Map<string, BlokComponent> {
 	const out = new Map<string, BlokComponent>()
+	/** Blocks whose component came from the file, or the name, that's theirs alone */
+	const taken = new Set<string>()
 	for (const [key, value] of Object.entries(components)) {
 		const file = /[/.]/.test(key)
 		const name = file ? block_of(key) : key
+		// `hero.utils.tsx` and `hero.stories.tsx` are named for `hero` too, and aren't its component:
+		// one is taken only where no file is named for the block alone, and never in that file's place
+		const beside = file && key.split("/").pop()!.split(".").length > 2
 		if (
 			file &&
 			typeof value === "function" &&
@@ -67,7 +72,11 @@ export function registered(components: Components): Map<string, BlokComponent> {
 			: typeof value === "object" && value
 				? exported(value as Record<string, unknown>, name)
 				: undefined
-		if (component) out.set(name, component)
+		if (component) {
+			if (beside && (taken.has(name) || out.has(name))) continue
+			out.set(name, component)
+			if (!beside) taken.add(name)
+		}
 		// a file beside the blocks that isn't one, a helper say, is nobody's component
 		else if (!file)
 			throw new Error(`storyloco: the "${key}" component isn't something React can render`)
@@ -204,7 +213,7 @@ export class StoryblokClient {
 	 */
 	template(story: ISbStoryData | null, fallback = "page"): BlokComponent | null | undefined {
 		if (!story) return null
-		return this.component(story.content.component || fallback) ?? this.components.get(fallback)
+		return this.component(story.content.component || fallback) ?? this.component(fallback)
 	}
 
 	/** Whether a URL asks for a Storyblok preview */

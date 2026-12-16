@@ -63,6 +63,8 @@ let started = false
 async function types(phase: Phase, options: Exclude<Options["types"], false | undefined>) {
 	if (started) return
 	started = true
+	const warn = (error: unknown) =>
+		console.warn(` ⚠ storyloco: ${error instanceof Error ? error.message : String(error)}`)
 	try {
 		const { generate } = await import("../schema/write.js")
 		const run = () => generate(options)
@@ -70,14 +72,26 @@ async function types(phase: Phase, options: Exclude<Options["types"], false | un
 			if (result.changed)
 				console.log(` ✓ Storyblok component types: ${result.count} blocks, in ${result.output}`)
 		}
-		const first = await run()
-		said(first)
+		// a schema half written, or a space that can't be reached, leaves the types as they were
+		const first = await run().catch(warn)
+		if (first) said(first)
 		if (phase !== DEVELOPMENT) return
 		const { keep_generating } = await import("../schema/keep.js")
-		keep_generating(first, run, said)
+		keep_generating(
+			// with nothing read, a project with no block yet say, it's the project that's watched:
+			// the types are written as its first block is
+			first ?? {
+				source: "colocated",
+				root: path.resolve(options.root ?? process.cwd()),
+				output: "",
+				files: [],
+				entry: undefined,
+			},
+			run,
+			said
+		)
 	} catch (error) {
-		// a schema half written, or a space that can't be reached, leaves the types as they were
-		console.warn(` ⚠ storyloco: ${error instanceof Error ? error.message : String(error)}`)
+		warn(error)
 	}
 }
 

@@ -11,6 +11,9 @@ import { may_hold_schema } from "./strip.js"
 /** Folders that hold what's installed or built, never a project's own blocks */
 const SKIPPED = new Set(["node_modules", "dist", "build", "out", "coverage", "public", "static"])
 
+/** A folder that's never looked in: what's installed or built, and what a tool keeps for itself (`.next`, `.git`), which starts with a dot */
+export const skipped = (name: string) => name.startsWith(".") || SKIPPED.has(name)
+
 const SOURCE = /\.(tsx|jsx|ts|mts)$/
 const NOT_SOURCE = /\.d\.[cm]?ts$|\.(test|spec|stories)\.[jt]sx?$/
 
@@ -32,8 +35,7 @@ export async function discover(root: string): Promise<Array<string>> {
 			entries.map(async (entry) => {
 				const file = path.join(directory, entry.name)
 				if (entry.isDirectory()) {
-					// what a tool keeps for itself (`.next`, `.git`, `.vercel`) starts with a dot
-					if (!entry.name.startsWith(".") && !SKIPPED.has(entry.name)) await walk(file)
+					if (!skipped(entry.name)) await walk(file)
 					return
 				}
 				if (!entry.isFile() || !SOURCE.test(entry.name) || NOT_SOURCE.test(entry.name)) return
@@ -48,6 +50,4 @@ export async function discover(root: string): Promise<Array<string>> {
 
 /** Whether a changed file could add to, change or take from what `discover` finds */
 export const watched = (file: string) =>
-	SOURCE.test(file) &&
-	!NOT_SOURCE.test(file) &&
-	!file.split(path.sep).some((part) => part.startsWith(".") || SKIPPED.has(part))
+	SOURCE.test(file) && !NOT_SOURCE.test(file) && !file.split(path.sep).some(skipped)

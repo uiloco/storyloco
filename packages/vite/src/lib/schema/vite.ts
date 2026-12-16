@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises"
 import { createRequire } from "node:module"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
+import { parseSync } from "oxc-parser"
 
 type Vite = typeof import("vite")
 
@@ -37,24 +38,15 @@ export async function vite_of(root?: string): Promise<Vite> {
 }
 
 /**
- * Vite's parser for a component's file, TypeScript and JSX included, which Vite has had since
- * version 8. Before it there's nothing here to read a `.tsx` file's schema with.
+ * The parser for a component's file, TypeScript and JSX included. Storyloco's own, not Vite's:
+ * only Vite 8 can read a `.tsx` file, and a project may have an earlier one for its tests.
  */
-export function component_parser(vite: Vite, file: string) {
+export function component_parser(file: string) {
 	const lang = /\.jsx$/.test(file) ? "jsx" : "tsx"
-	const parse = vite.parseAst as unknown as (
-		source: string,
-		options: { lang: string }
-	) => { body: Array<unknown> }
-	return (source: string) => {
-		try {
-			return parse(source, { lang })
-		} catch (error) {
-			if (Number.parseInt(vite.version) >= 8) throw error
-			throw new Error(
-				`${file} holds a block's schema, and reading it from a component takes Vite 8 or later: this project has ${vite.version}`,
-				{ cause: error }
-			)
-		}
+	return (source: string): { body: Array<unknown> } => {
+		const { program, errors } = parseSync(file, source, { lang })
+		const error = errors.find((error) => error.severity === "Error")
+		if (error) throw new Error(`${file}: ${error.message}`)
+		return program
 	}
 }

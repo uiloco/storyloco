@@ -2,15 +2,12 @@ import { afterEach, expect, test } from "bun:test"
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { parseAst } from "vite"
 import { discover } from "./discover.js"
 import { load_project } from "./project.js"
 import { component_schema, strip_component_schema, type Parse } from "./strip.js"
+import { component_parser } from "./vite.js"
 
-const parse: Parse = (source) =>
-	(parseAst as unknown as (s: string, o: { lang: string }) => { body: Array<unknown> })(source, {
-		lang: "tsx",
-	})
+const parse: Parse = component_parser("hero.tsx")
 
 const HERO = `"use client"
 import { useState } from "react"
@@ -66,10 +63,50 @@ test("a component's schema is read without the component: only what the schema u
 })
 
 test("a component without a schema, or one that only mentions the word, leaves nothing to read", () => {
-	expect(component_schema("export default function Card() { return <div /> }", parse)).toBe("")
+	expect(component_schema("export default function Card() { return <div /> }", parse).trim()).toBe(
+		""
+	)
 	const mentions =
 		"// export const schema is elsewhere\nexport default function Card() { return <div /> }\n"
 	expect(component_schema(mentions, parse).trim()).toBe("// export const schema is elsewhere")
+})
+
+test("a file with no schema gives what it exports that holds no JSX, for a schema built from it", () => {
+	const source = `"use client"
+import { useState } from "react"
+import "./button.css"
+import { cva } from "./cva"
+const base = "button"
+export const SIZES = ["s", "m"] as const
+export const variants = cva(base)
+export const ICONS = { star: <b>*</b> }
+export type Size = (typeof SIZES)[number]
+export function useOpen() { return useState(false) }
+export default function Button() { return <button className={variants()} /> }
+`
+	const only = component_schema(source, parse)
+	expect(only.split("\n")).toHaveLength(source.split("\n").length)
+	for (const kept of [
+		"export const SIZES",
+		"export const variants",
+		'const base = "button"',
+		"cva",
+	])
+		expect(only).toContain(kept)
+	for (const gone of ["use client", "button.css", "ICONS", "<b>", "Button", "<button"])
+		expect(only).not.toContain(gone)
+})
+
+test("an element's own name is no use of an import by that name, nor is an attribute's", () => {
+	const source = `import { block, section, table, text } from "storyloco/schema"
+import * as ui from "./ui"
+export const schema = block("hero", { a: text(), b: section(), c: table() })
+export function Hero() { return <section title="x"><table schema="y" /><ui.Card /></section> }
+`
+	const stripped = strip_component_schema(source, parse)!
+	expect(stripped).not.toContain("storyloco/schema")
+	expect(stripped).toContain(`import * as ui from "./ui"`)
+	expect(stripped).toContain("<section")
 })
 
 test("in the app a component loses its schema, and the imports only that used", () => {
@@ -180,6 +217,17 @@ export default function Hero() {
 	// stylesheet it imports aren't even installed here
 	expect(hero?.schema.headline).toMatchObject({ type: "text", display_name: "Headline" })
 	expect(loaded?.local.dependencies.some((file) => file.endsWith("lib/labels.ts"))).toBe(true)
+})
+
+test("a block's schema can be built from what a component's file with no schema exports", async () => {
+	const root = await project({
+		"package.json": "{}",
+		"app/page.tsx": "",
+		"components/button.tsx": `import "./button.css"\nexport const SIZES = ["small", "large"]\nexport function Button() { return <button /> }\n`,
+		"blocks/hero.tsx": `${MARK}import { SIZES } from "@/components/button"\nexport const schema = { name: "hero", fields: SIZES.map((name) => ({ name, type: "text" })) }\nexport function Hero() { return <b /> }\n`,
+	})
+	const loaded = await load_project(root)
+	expect(Object.keys(loaded?.local.components[0].schema ?? {})).toEqual(["small", "large"])
 })
 
 test("an entry wins over what's beside the components, and false is the space's own", async () => {

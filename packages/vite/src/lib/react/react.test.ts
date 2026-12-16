@@ -170,6 +170,30 @@ describe("StoryblokClient", () => {
 		expect(client.component("utils")).toBeUndefined()
 	})
 
+	test("a file beside a block's own never takes its place, whichever the glob lists last", () => {
+		const Hero = () => null
+		const Helper = () => null
+		const Card = () => null
+		const client = new StoryblokClient({
+			components: {
+				"../blocks/hero.client.tsx": { default: Helper },
+				"../blocks/hero.tsx": { Hero },
+				"../blocks/hero.utils.tsx": { Wrap: Helper },
+				"../blocks/hero.stories.tsx": { Primary: Helper },
+				// with no file of the block's own, the one named for it is taken
+				"../blocks/card.client.tsx": { Card },
+			},
+		})
+		expect(client.component("hero")).toBe(Hero)
+		expect(client.component("card")).toBe(Card)
+	})
+
+	test("a content type with no component renders as the page, however its file is named", () => {
+		const Page = () => null
+		const client = new StoryblokClient({ components: { "../blocks/Page.tsx": { default: Page } } })
+		expect(client.template({ content: { component: "landing" } } as never)).toBe(Page)
+	})
+
 	test("components by name still register, with a glob of one export beside them", () => {
 		const Hero = () => null
 		const Card = Object.assign(() => null, {})

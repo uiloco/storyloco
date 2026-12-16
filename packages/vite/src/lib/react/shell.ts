@@ -138,8 +138,10 @@ export function EditorShell({
 	// before anything the page asks for next, a link's data as it scrolls into view say, so that
 	// carries the signature too
 	useLayoutEffect(() => {
-		if (keep_signature() && address.current !== null)
-			// the same page, by its whole address: no navigation of the editor's
+		const before = location.pathname + location.search
+		// the signature put back on the page the editor already knew is no navigation of its own;
+		// on a page just arrived at, the effect below still finds the address changed
+		if (keep_signature() && address.current === before)
 			address.current = location.pathname + location.search
 	}, [route])
 
