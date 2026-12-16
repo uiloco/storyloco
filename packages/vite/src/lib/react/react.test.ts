@@ -147,4 +147,47 @@ describe("StoryblokClient", () => {
 			Object.assign(process.env, before)
 		}
 	})
+
+	test("an eager glob registers each file as the block it's named for", () => {
+		const Hero = () => null
+		const Grid = () => null
+		const Page = () => null
+		const client = new StoryblokClient({
+			components: {
+				"../blocks/hero.tsx": { Hero, schema: { name: "hero" } },
+				"../blocks/FeatureGrid.tsx": { default: Grid },
+				"../blocks/page/index.tsx": { Page, Sidebar: () => null },
+				"../blocks/logo-cloud.tsx": { LogoCloud: Hero, helper: () => null },
+				"../blocks/utils.ts": { cn: () => "", format: () => "" },
+			},
+		})
+		expect(client.component("hero")).toBe(Hero)
+		// a file named as components are renders the block Storyblok names in its own way
+		expect(client.component("feature_grid")).toBe(Grid)
+		expect(client.component("page")).toBe(Page)
+		expect(client.component("logo_cloud")).toBe(Hero)
+		// a file beside the blocks that isn't one is nobody's component
+		expect(client.component("utils")).toBeUndefined()
+	})
+
+	test("components by name still register, with a glob of one export beside them", () => {
+		const Hero = () => null
+		const Card = Object.assign(() => null, {})
+		const client = new StoryblokClient({
+			components: { hero: Hero, "./blocks/card.tsx": Card },
+			aliases: { banner: "hero" },
+		})
+		expect(client.component("hero")).toBe(Hero)
+		expect(client.component("banner")).toBe(Hero)
+		expect(client.component("card")).toBe(Card)
+		expect(() => new StoryblokClient({ components: { hero: "Hero" } })).toThrow(
+			/can't render|isn't something/
+		)
+	})
+
+	test("a glob that isn't eager says what it needs", () => {
+		expect(
+			() => new StoryblokClient({ components: { "../blocks/hero.tsx": () => Promise.resolve({}) } })
+		).toThrow(/eager: true/)
+	})
 })

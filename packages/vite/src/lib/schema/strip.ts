@@ -86,6 +86,9 @@ function names_used(root: unknown, skip: Array<Node>): Set<string> {
 			}
 			if (node.type === "Component" || NAMED.has(node.type))
 				used.add(String(node.name).split(".")[0])
+			// `<Card>` and `<Card.Title>` in JSX; an attribute's name counts too, which only keeps more
+			if (node.type === "JSXIdentifier" && !shadowed.has(node.name as string))
+				used.add(node.name as string)
 			// a function's parameters and a nested block's declarations hide an import of that name
 			if (FUNCTIONS.has(node.type) || (node.type === "BlockStatement" && parent))
 				scope = new Set([...shadowed, ...declared(node)])
@@ -179,25 +182,18 @@ function top_level(node: Node): Set<string> {
 }
 
 /**
- * A component's `<script module>` with only its `export const schema` and what that uses: the
- * imports and declarations it names, and theirs in turn. The rest of the script may need the app,
- * as `$app/state` or a component does, and the schema entry runs it outside one. Everything else
- * in the file is blanked, newlines kept, so error positions are the file's own.
+ * A script with only its `export const schema` and what that uses: the imports and declarations
+ * it names, and theirs in turn. Everything else between `start` and `end` is blanked, newlines
+ * kept, so error positions are the file's own.
  */
-export async function schema_module(source: string): Promise<string> {
-	const { parse } = await import("svelte/compiler")
-	const root = parse(source, { modern: true })
-	const module = root.module?.content as unknown as (Node & { body: Array<Node> }) | undefined
-	if (!module) return ""
-	let out = blank(source.slice(0, module.end), 0, module.start)
-	const declaration = module.body.find((node) => top_level(node).has("schema"))
-	if (!declaration) return out
-
-	const used = names_used({ module: declaration }, [])
-	const kept = new Set([declaration])
+function schema_only(source: string, body: Array<Node>): string {
+	let out = source
+	const declaration = body.find((node) => top_level(node).has("schema"))
+	const used = declaration ? names_used({ module: declaration }, []) : new Set<string>()
+	const kept = new Set(declaration ? [declaration] : [])
 	for (let grew = true; grew;) {
 		grew = false
-		for (const node of module.body) {
+		for (const node of body) {
 			if (kept.has(node) || node.type === "ImportDeclaration") continue
 			if (![...top_level(node)].some((name) => used.has(name))) continue
 			kept.add(node)
@@ -206,7 +202,7 @@ export async function schema_module(source: string): Promise<string> {
 		}
 	}
 
-	for (const node of module.body) {
+	for (const node of body) {
 		if (kept.has(node)) continue
 		if (node.type !== "ImportDeclaration") {
 			out = blank(out, node.start, node.end)
@@ -217,6 +213,7 @@ export async function schema_module(source: string): Promise<string> {
 			node.importKind === "type"
 				? specifiers
 				: specifiers.filter((s) => s.importKind === "type" || !used.has(s.local.name))
+		// an import for its effect alone, a stylesheet's say, is the component's and goes with it
 		if (unused.length === specifiers.length) {
 			out = blank(out, node.start, node.end)
 			continue
@@ -227,4 +224,110 @@ export async function schema_module(source: string): Promise<string> {
 		}
 	}
 	return out
+}
+
+/**
+ * A component's `<script module>` with only its `export const schema` and what that uses: the
+ * imports and declarations it names, and theirs in turn. The rest of the script may need the app,
+ * as `$app/state` or a component does, and the schema entry runs it outside one. Everything else
+ * in the file is blanked, newlines kept, so error positions are the file's own.
+ */
+export async function schema_module(source: string): Promise<string> {
+	const { parse } = await import("svelte/compiler")
+	const root = parse(source, { modern: true })
+	const module = root.module?.content as unknown as (Node & { body: Array<Node> }) | undefined
+	if (!module) return ""
+	const script = blank(source.slice(0, module.end), 0, module.start)
+	// a module script with no schema is served whole, as whatever it exports is what was asked for
+	if (!module.body.some((node) => top_level(node).has("schema"))) return script
+	return schema_only(script, module.body)
+}
+
+/** A `.tsx`, `.jsx` or `.ts` file as a tree: positions on every node, TypeScript's and JSX's among them */
+export type Parse = (source: string) => { body: Array<unknown> }
+
+/** Whether a file may hold a block's schema, told without parsing it */
+export const may_hold_schema = (source: string) => /\bexport\s+const\s+schema\b/.test(source)
+
+/**
+ * A React component's file with only its `export const schema` and what that uses. The component
+ * itself, its hooks, stylesheets and `"use client"` are blanked, so the schema is read without
+ * anything of the component running; what's left holds no JSX, and is TypeScript still.
+ */
+export function component_schema(source: string, parse: Parse): string {
+	if (!may_hold_schema(source)) return ""
+	return schema_only(source, parse(source).body as Array<Node>)
+}
+
+/**
+ * A React component's file without its `export const schema`, and without the imports only that
+ * used, or null when there's nothing to take out. As `strip_schema` is for a Svelte component:
+ * in the app the export would ship `@storyblok/schema` and its validators to every visitor of a
+ * Client Component. A component that uses `schema` itself, other than in a type, keeps it.
+ */
+export function strip_component_schema(source: string, parse: Parse): string | null {
+	if (!may_hold_schema(source)) return null
+	const body = parse(source).body as Array<Node>
+	const declaration = body.find((node) => {
+		const declared = node.declaration as Node | null | undefined
+		return (
+			node.type === "ExportNamedDeclaration" &&
+			declared?.type === "VariableDeclaration" &&
+			top_level(node).has("schema") &&
+			(declared.declarations as Array<Node>).length === 1
+		)
+	})
+	if (!declaration) return null
+
+	if (names_used({ module: body }, [declaration]).has("schema")) return null
+
+	// what the schema was built from goes with it, where nothing else uses it: a list of options,
+	// a set of fields shared between blocks. Left behind, it would keep the imports it was made with
+	const built_from = new Set<Node>()
+	const reached = names_used({ module: declaration }, [])
+	for (let grew = true; grew;) {
+		grew = false
+		for (const node of body) {
+			if (built_from.has(node) || node === declaration) continue
+			if (node.type !== "VariableDeclaration" && node.type !== "FunctionDeclaration") continue
+			if (![...top_level(node)].some((name) => reached.has(name))) continue
+			built_from.add(node)
+			for (const name of names_used({ module: node }, [])) reached.add(name)
+			grew = true
+		}
+	}
+	const gone = [declaration]
+	for (let grew = true; grew;) {
+		grew = false
+		for (const node of built_from) {
+			if (gone.includes(node)) continue
+			// by anything but itself, and what's already going
+			const elsewhere = names_used({ module: body }, [...gone, node])
+			if ([...top_level(node)].some((name) => elsewhere.has(name))) continue
+			gone.push(node)
+			grew = true
+		}
+	}
+
+	const used = names_used({ module: body }, gone)
+	let stripped = source
+	for (const node of gone) stripped = blank(stripped, node.start, node.end)
+	for (const node of body.filter((node) => node.type === "ImportDeclaration")) {
+		const specifiers = node.specifiers as Array<Specifier>
+		if (!specifiers.length || node.importKind === "type") continue
+		const values = specifiers.filter((specifier) => specifier.importKind !== "type")
+		const unused = values.filter((specifier) => !used.has(specifier.local.name))
+		if (!unused.length) continue
+		// with only types left it's no import at all, and is taken out whole rather than left to a
+		// compiler that keeps `import {} from` for its effect
+		if (unused.length === values.length) {
+			stripped = blank(stripped, node.start, node.end)
+			continue
+		}
+		for (const specifier of unused) {
+			const comma = stripped.slice(specifier.end).match(/^\s*,/)
+			stripped = blank(stripped, specifier.start, specifier.end + (comma?.[0].length ?? 0))
+		}
+	}
+	return stripped
 }

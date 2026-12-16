@@ -14,11 +14,11 @@ import {
 } from "../editor/routes.js"
 import { LIVE } from "../editor/version.js"
 import { EDITOR_COOKIE } from "../middleware.js"
-import { DEV_PUBLISHED, PREVIEW_COOKIE, PREVIEW_COOKIE_OPTIONS, previewed } from "../preview.js"
+import { DEV_PUBLISHED, PREVIEW_COOKIE, previewed } from "../preview.js"
 import { fetch_redirects } from "../redirects/fetch.js"
 import { milliseconds, type Duration } from "../duration.js"
 import { MAX_AGE, kept_rules, resolve_in } from "../redirects/rules.js"
-import { env_token, staging_of } from "../site.js"
+import { env_token, staging_deployed } from "../site.js"
 import {
 	BYPASS,
 	DRAFT,
@@ -26,6 +26,7 @@ import {
 	HANDLERS,
 	LIVE_HEADER,
 	MARK,
+	PREVIEW_OPTIONS,
 	PROBE,
 	dev,
 	kept,
@@ -73,6 +74,29 @@ export interface ProxyOptions {
 }
 
 const NOTICE = `<!doctype html><meta name="viewport" content="width=device-width"><title>Preview blocked</title><body style="font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:15vh auto;padding:0 1.5rem;color:#1b243f"><h1 style="font-size:1.375rem">This browser is blocking the preview</h1><p>The preview needs a cookie, and the browser won’t keep one for a site shown inside another. Allow cross-site cookies for this site, or open the preview in a tab of its own.</p><p><a href="" target="_blank" rel="noopener" style="color:inherit">Open in a new tab</a></p></body>`
+
+/**
+ * The query a preview is asked by: the request's own, or the one on the page it was asked from.
+ * What a page asks for next, its data as a link is followed or another page, comes without the
+ * signature the Visual Editor gave the first, and inside Storyblok's frame a browser may keep no
+ * cookie to say so in its place. Only a page of this site's, and only its signature: nothing a
+ * visitor arriving from elsewhere can be handed.
+ */
+function asked_from(request: NextRequest, seen: URL) {
+	const query = request.nextUrl.searchParams
+	if (query.has("_storyblok") || query.has(SIGNED)) return query
+	try {
+		const from = new URL(request.headers.get("referer") ?? "")
+		const here = from.origin === seen.origin || from.origin === request.nextUrl.origin
+		if (here && from.searchParams.has(SIGNED)) return from.searchParams
+	} catch {
+		// no page to go by
+	}
+	return query
+}
+
+/** On a preview's address when the Visual Editor signed it */
+const SIGNED = "_storyblok_tk[token]"
 
 /**
  * storyloco's proxy for a Next site: `proxy.ts` beside `app`, or `middleware.ts` before Next 16.
@@ -127,6 +151,29 @@ export function storyloco({
 		return rules
 	}
 	const space_of = () => own_space({ setting, site_token }, configured).catch(() => null)
+
+	/**
+	 * What Next's draft mode goes by, the same for every request of a deployment: asked of the
+	 * site's own route once, as someone it lets in, and kept for as long as this proxy runs
+	 */
+	let bypass: Promise<string | null> | undefined
+	const bypass_for = (request: NextRequest) =>
+		(bypass ??= fetch(new URL(`${handlers}/draft?to=%2F`, request.nextUrl), {
+			headers: { cookie: request.headers.get("cookie") ?? "", [PROBE]: "1" },
+			redirect: "manual",
+		})
+			.then((response) => {
+				const found = response.headers
+					.getSetCookie()
+					.find((cookie) => cookie.startsWith(`${BYPASS}=`) && !/max-age=0/i.test(cookie))
+				return found ? decodeURIComponent(found.slice(BYPASS.length + 1).split(";")[0]) : null
+			})
+			.catch(() => null)
+			.then((id) => {
+				// not had this time: asked again by the next request that needs it
+				if (!id) bypass = undefined
+				return id
+			}))
 
 	return async function proxy(request: NextRequest): Promise<Response> {
 		const url = request.nextUrl
@@ -235,13 +282,13 @@ export function storyloco({
 		// a preview the Visual Editor signed, or one staging started: checked here, where the address is
 		const kept_preview = request.cookies.get(PREVIEW_COOKIE)?.value
 		const { preview, renewed, dropped, off } = await previewed({
-			query,
+			query: asked_from(request, seen),
 			kept: kept_preview,
 			token: token_of,
-			staging: () => staging_of(seen, setting),
+			staging: staging_deployed,
 		})
-		if (renewed) note(PREVIEW_COOKIE, renewed, PREVIEW_COOKIE_OPTIONS)
-		else if (dropped) note(PREVIEW_COOKIE, "", { ...PREVIEW_COOKIE_OPTIONS, maxAge: 0 })
+		if (renewed) note(PREVIEW_COOKIE, renewed, PREVIEW_OPTIONS)
+		else if (dropped) note(PREVIEW_COOKIE, "", { ...PREVIEW_OPTIONS, maxAge: 0 })
 
 		// development shows drafts, until the edit bar's switch asks for what's live
 		let dev_published = false
@@ -272,7 +319,7 @@ export function storyloco({
 
 		// staging is anyone's to switch between drafts and what's live, which its badge does; in
 		// development the badge is there without asking, and drafts are what's shown
-		const staged = !dev() && (await staging_of(seen, setting))
+		const staged = !dev() && staging_deployed()
 		const owed = editor || guest || !!preview || staged || dev_published
 
 		/** The response, with the cookies noted above: the site's own proxy's may be any `Response` */
@@ -317,16 +364,29 @@ export function storyloco({
 
 		// --- draft mode, which is what has Next render the page for whoever's asking
 
-		const has_draft = request.cookies.has(BYPASS)
+		let has_draft = request.cookies.has(BYPASS)
 		const noted = request.cookies.get(DRAFT)?.value
 		const back_from_asking = query.has(MARK)
 
 		if (live) return on()
 
+		// a signed preview is shown by what the request carries, and so is its draft mode: the page
+		// is handed Next's own cookie for it here, and the browser is asked to keep nothing. Inside
+		// Storyblok's frame one that blocks cross-site cookies, as Safari does, would keep none
+		let handed = false
+		if (preview === "signed" && !has_draft && !dev()) {
+			const id = await bypass_for(request)
+			if (id) {
+				request.cookies.set(BYPASS, id)
+				has_draft = handed = true
+			}
+		}
+
 		if (page && owed && !has_draft) {
 			if (back_from_asking) {
-				// let in, and back without the cookie that says so: this browser won't keep one here.
-				// Development shows drafts regardless; a preview anywhere else would be the live site's
+				// let in, and back without the cookie that says so: this browser won't keep one here,
+				// and the site's route didn't hand draft mode over either. Development shows drafts
+				// regardless; a preview anywhere else would be the live site's
 				if (preview === "signed" && !dev())
 					return new Response(NOTICE, {
 						status: 200,
@@ -345,7 +405,7 @@ export function storyloco({
 			return answer(leave(path + url.search, 307))
 		}
 
-		if (!set.length && !live && !request.headers.has(LIVE_HEADER)) return carry_on()
+		if (!set.length && !handed && !live && !request.headers.has(LIVE_HEADER)) return carry_on()
 		return on()
 	}
 }

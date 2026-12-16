@@ -1,5 +1,6 @@
 import { env } from "../site.js"
 import type { CookieOptions } from "../editor/routes.js"
+import { PREVIEW_COOKIE_OPTIONS } from "../preview.js"
 
 /*
  * What Next's server and its proxy both go by. A site's settings are its environment's, in Next;
@@ -46,11 +47,16 @@ export function origin_of(headers: Headers, fallback?: string) {
  * A cookie's options as this address can keep them: a browser other than Chrome refuses a
  * `Secure` cookie from `http://localhost`, where a site is developed
  */
-export function kept<T extends Partial<CookieOptions>>(options: T, url: URL): T {
+export function kept<T extends Partial<CookieOptions> & { partitioned?: boolean }>(
+	options: T,
+	url: URL
+): T {
 	if (url.protocol !== "http:" || !options.secure) return options
 	return {
 		...options,
 		secure: false,
+		// a browser takes a partitioned cookie only as a secure one
+		...(options.partitioned ? { partitioned: false } : {}),
 		sameSite: options.sameSite === "none" ? "lax" : options.sameSite,
 	}
 }
@@ -67,6 +73,13 @@ export function serialize(name: string, value: string, options: CookieOptions) {
 		parts.push(`SameSite=${options.sameSite[0].toUpperCase()}${options.sameSite.slice(1)}`)
 	return parts.join("; ")
 }
+
+/**
+ * The preview cookie in a Next site: partitioned as well, so a browser that blocks cross-site
+ * cookies still keeps it inside the Visual Editor's frame, one for the site as Storyblok shows it
+ * and apart from the site's own
+ */
+export const PREVIEW_OPTIONS = { ...PREVIEW_COOKIE_OPTIONS, partitioned: true } as const
 
 /** The marker's own options: kept through the Visual Editor's frame, as Next's draft cookie is */
 export const DRAFT_COOKIE = { path: "/", httpOnly: true, secure: true, sameSite: "none" } as const

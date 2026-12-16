@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bu
 import { createHash } from "node:crypto"
 import { NextRequest, NextResponse } from "next/server"
 import { storyloco } from "./proxy.js"
+import { deployment } from "../site.js"
 import { kept, origin_of, serialize } from "./shared.js"
 
 const TOKEN = "preview-token"
@@ -53,8 +54,53 @@ afterEach(() => {
 const EDITOR = { sl_editor_123: "handle" }
 const DRAFT = { __prerender_bypass: "secret", sl_draft: "1" }
 
+describe("deployment", () => {
+	const of = (env: Record<string, string>) => deployment((name) => env[name])
+
+	test("a host's word for a deployment that isn't the live one is staging", () => {
+		expect(of({ VERCEL_ENV: "preview" })).toBe(true)
+		expect(of({ VERCEL_ENV: "production" })).toBe(false)
+		expect(of({ NETLIFY: "true", CONTEXT: "deploy-preview" })).toBe(true)
+		expect(of({ NETLIFY: "true", CONTEXT: "branch-deploy" })).toBe(true)
+		expect(of({ NETLIFY: "true", CONTEXT: "production" })).toBe(false)
+		expect(of({ CF_PAGES_BRANCH: "feature/x" })).toBe(true)
+		expect(of({ WORKERS_CI_BRANCH: "main" })).toBe(false)
+	})
+
+	test("a Railway environment is staging only by a name that says so", () => {
+		for (const name of ["staging", "Preview", "pr-12", "site-pr-123"])
+			expect(of({ RAILWAY_ENVIRONMENT_NAME: name })).toBe(true)
+		// whatever a site calls its live environment, its drafts stay its editors'
+		for (const name of ["production", "live", "main", "sprint-review", "express"])
+			expect(of({ RAILWAY_ENVIRONMENT_NAME: name })).toBe(false)
+	})
+
+	test("nothing said is nothing known, which is the live site's answer", () => {
+		expect(of({})).toBeUndefined()
+		// another tool's CONTEXT is no host's word
+		expect(of({ CONTEXT: "deploy-preview" })).toBeUndefined()
+	})
+})
+
 describe("proxy", () => {
 	const proxy = storyloco()
+
+	// the site's own route, which the proxy asks for draft mode: here it hands none over
+	const real_fetch = globalThis.fetch
+	let route: (url: URL, headers: Headers) => Response = () => new Response(null, { status: 307 })
+	let asked: Array<{ url: URL; headers: Headers }> = []
+	beforeEach(() => {
+		asked = []
+		route = () => new Response(null, { status: 307 })
+		globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
+			const call = { url: new URL(input), headers: new Headers(init?.headers) }
+			asked.push(call)
+			return route(call.url, call.headers)
+		}) as typeof fetch
+	})
+	afterEach(() => {
+		globalThis.fetch = real_fetch
+	})
 
 	test("a visitor's page goes straight through, with nothing set", async () => {
 		const response = await proxy(page("/about"))
@@ -148,6 +194,76 @@ describe("proxy", () => {
 		expect(set_cookies(response)).toContain("storyblok_preview=staging")
 	})
 
+	describe("a preview shown by what the request carries", () => {
+		const handed = () =>
+			new Response(null, {
+				status: 307,
+				headers: {
+					"set-cookie": "__prerender_bypass=the-id; Path=/; HttpOnly; Secure; SameSite=None",
+				},
+			})
+		const data = { rsc: "1", accept: "*/*" }
+
+		test("draft mode is handed to the page, and nothing's asked of the browser", async () => {
+			route = handed
+			const proxy = storyloco()
+			const response = await proxy(page(`/?${signed()}`))
+			// no way round by the draft route, and no cookie of Next's for the browser to keep
+			expect(passed(response)).toBe(true)
+			expect(forwarded(response)).toContain("__prerender_bypass=the-id")
+			expect(forwarded(response)).toContain("storyblok_preview=123")
+			expect(set_cookies(response)).not.toContain("__prerender_bypass")
+			// the session's own cookie is one a frame may keep where cross-site cookies are blocked
+			expect(set_cookies(response)).toMatch(/storyblok_preview=123[^\n]*Partitioned/i)
+			// asked of the site's route as whoever's asking, once for all of them
+			expect(asked).toHaveLength(1)
+			expect(asked[0].url.pathname).toBe("/api/storyloco/draft")
+			expect(asked[0].headers.get("cookie")).toContain("storyblok_preview=123")
+			await proxy(page(`/about?${signed()}`))
+			expect(asked).toHaveLength(1)
+		})
+
+		test("what a signed page asks for next is the preview's too, by the page it's asked from", async () => {
+			route = handed
+			const proxy = storyloco()
+			const from = { referer: `${SITE}/?${signed()}` }
+			const followed = await proxy(page("/about", { headers: { ...data, ...from } }))
+			expect(forwarded(followed)).toContain("__prerender_bypass=the-id")
+			const loaded = await proxy(page("/about", { headers: from }))
+			expect(forwarded(loaded)).toContain("__prerender_bypass=the-id")
+		})
+
+		test("only a page of this site's, and only a signature that holds", async () => {
+			route = handed
+			const proxy = storyloco()
+			for (const referer of [
+				`https://elsewhere.example/?${signed()}`,
+				`${SITE}/?${signed(now(), "another-token")}`,
+				`${SITE}/?${signed(now() - 2 * 60 * 60)}`,
+				`${SITE}/?_storyblok`,
+				"not an address",
+			]) {
+				const response = await proxy(page("/about", { headers: { ...data, referer } }))
+				expect(forwarded(response)).not.toContain("__prerender_bypass")
+			}
+			// what the request says of itself comes first: asked to end, it ends
+			const off = await proxy(
+				page("/about?_storyblok=off", { headers: { referer: `${SITE}/?${signed()}` } })
+			)
+			expect(forwarded(off)).not.toContain("__prerender_bypass")
+			expect(asked).toHaveLength(0)
+		})
+
+		test("a visitor's request is never handed draft mode, nor asked about", async () => {
+			route = handed
+			const proxy = storyloco()
+			const response = await proxy(page("/about"))
+			expect(passed(response)).toBe(true)
+			expect(forwarded(response)).toBe("")
+			expect(asked).toHaveLength(0)
+		})
+	})
+
 	test("a signed preview whose browser won't keep the cookie is told so, not shown the live site", async () => {
 		const response = await proxy(page(`/?${signed()}&_storyloco_draft=1`))
 		expect(response.status).toBe(200)
@@ -193,14 +309,30 @@ describe("proxy", () => {
 		expect(probed.headers.get("location")).toBe(`${SITE}/new`)
 	})
 
-	test("a server Next runs itself is the site its visitors asked for, not localhost's staging", async () => {
+	test("staging is the deployment's to say, never the request's", async () => {
 		delete process.env.STORYLOCO_STAGING
 		const asked = (host: string) =>
 			new NextRequest("http://localhost:3000/about", {
-				headers: { accept: "text/html", host, "x-forwarded-proto": "https" },
+				headers: { accept: "text/html", host, "x-forwarded-host": host },
 			})
+		// a hostname is whatever a request claims: neither one's drafts are anyone's
+		expect(passed(await proxy(asked("staging.example.com")))).toBe(true)
+		expect(passed(await proxy(asked("localhost:3000")))).toBe(true)
+		// the host's own word for the deployment is
+		process.env.VERCEL_ENV = "preview"
+		expect((await proxy(asked("example.com"))).status).toBe(307)
+		process.env.VERCEL_ENV = "production"
+		expect(passed(await proxy(asked("staging.example.com")))).toBe(true)
+		delete process.env.VERCEL_ENV
+		process.env.RAILWAY_ENVIRONMENT_NAME = "staging"
+		expect((await proxy(asked("example.com"))).status).toBe(307)
+		// and what the build found, where a host only says while it builds
+		delete process.env.RAILWAY_ENVIRONMENT_NAME
+		process.env.STORYLOCO_DEPLOYMENT = "staging"
+		expect((await proxy(asked("example.com"))).status).toBe(307)
+		// said outright, it's as said
+		process.env.STORYLOCO_STAGING = "false"
 		expect(passed(await proxy(asked("example.com")))).toBe(true)
-		expect((await proxy(asked("staging.example.com"))).status).toBe(307)
 	})
 
 	test("development shows drafts without draft mode, and its switch asks for what's live", async () => {

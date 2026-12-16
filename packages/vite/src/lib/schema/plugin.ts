@@ -143,7 +143,7 @@ export default function schema({
 	/** The space's components: from the schema in code where there is one, from the API otherwise. */
 	async function components(token: string, space_id: string) {
 		if (local_entry) {
-			const local = await load_local(local_entry, watch_file, alias)
+			const local = await load_local(local_entry, watch_file, alias, { root })
 			local_files = new Set([local_entry, ...local.dependencies.map((file) => path.resolve(file))])
 			watcher?.add([...local_files])
 			named = local.named

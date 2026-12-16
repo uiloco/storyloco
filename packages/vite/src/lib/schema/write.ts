@@ -1,6 +1,7 @@
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises"
 import path from "node:path"
-import { aliases, find_entry, has_src } from "./entry.js"
+import { has_src } from "./entry.js"
+import { load_project } from "./project.js"
 import { format_code } from "./format.js"
 import { generate_types, type Kit } from "./generate.js"
 import type { Component } from "./local.js"
@@ -15,7 +16,10 @@ import { HOSTS } from "./scope.js"
 export interface GenerateOptions {
 	/** The project; the working directory by default */
 	root?: string
-	/** A schema defined in code; `src/schema.ts` or `schema.ts` when there is one, the space's own otherwise */
+	/**
+	 * A schema defined in code: `src/schema.ts` or `schema.ts` when there is one, or else the blocks
+	 * defined beside their components; with neither, or `false`, the space's own
+	 */
 	entry?: string | false
 	/** The file to write; `components.schema.ts` in `src/lib` or `lib`, by which the project has */
 	out?: string
@@ -52,7 +56,7 @@ async function default_out(root: string) {
 async function remote(space: string | undefined, token: string | undefined, region?: string) {
 	if (!token || !space)
 		throw new Error(
-			"Set STORYBLOK_PERSONAL_ACCESS_TOKEN and STORYBLOK_SPACE_ID to read the space's components, or define the schema in code at schema.ts."
+			"Set STORYBLOK_PERSONAL_ACCESS_TOKEN and STORYBLOK_SPACE_ID to read the space's components, or define the blocks in code, beside their components."
 		)
 	const host = (region && HOSTS[region]) || HOSTS.eu
 	const response = await fetch(`https://${host}/v1/spaces/${space}/components`, {
@@ -60,19 +64,6 @@ async function remote(space: string | undefined, token: string | undefined, regi
 	})
 	if (!response.ok) throw new Error(`Storyblok components request failed: ${response.status}`)
 	return ((await response.json()) as { components: Array<Component> }).components
-}
-
-/** The schema in code, read with Vite, which only a site that defines one needs */
-async function local(entry: string, root: string) {
-	const { load_local } = await import("./local.js").catch((error: unknown) => {
-		if ((error as NodeJS.ErrnoException)?.code === "ERR_MODULE_NOT_FOUND")
-			throw new Error(
-				"A schema defined in code is read with Vite. Add it to the project's dev dependencies (it won't build the site): npm install -D vite",
-				{ cause: error }
-			)
-		throw error
-	})
-	return load_local(entry, undefined, await aliases(root))
 }
 
 /**
@@ -83,18 +74,21 @@ async function local(entry: string, root: string) {
 export async function generate(options: GenerateOptions = {}) {
 	const root = path.resolve(options.root ?? process.cwd())
 	const env = { ...process.env, ...options.env }
-	const entry = await find_entry(root, options.entry)
 	const output = path.resolve(root, options.out ?? (await default_out(root)))
 	const kit = options.kit ?? (await kit_of(root))
 
 	let components: Array<Component>
 	let named = true
 	let files: Array<string> = []
-	if (entry) {
-		const read = await local(entry, root)
-		components = read.components
-		named = read.named
-		files = [entry, ...read.dependencies.map((file) => path.resolve(file))]
+	const project = await load_project(root, options.entry)
+	const entry = project?.entry
+	if (project) {
+		components = project.local.components
+		named = project.local.named
+		files = [
+			...(entry ? [entry] : (project.colocated ?? [])),
+			...project.local.dependencies.map((file) => path.resolve(file)),
+		]
 	} else {
 		components = await remote(
 			options.space ?? env.STORYBLOK_SPACE_ID,
@@ -117,5 +111,14 @@ export async function generate(options: GenerateOptions = {}) {
 		await rename(`${output}.tmp`, output)
 		await chmod(output, 0o444)
 	}
-	return { output, changed, files, count: components.length, entry }
+	return {
+		output,
+		changed,
+		files,
+		count: components.length,
+		entry,
+		/** Where the schema was read: an entry, the blocks beside their components, or the space */
+		source: entry ? ("entry" as const) : project ? ("colocated" as const) : ("space" as const),
+		root,
+	}
 }

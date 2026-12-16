@@ -5,7 +5,8 @@ import { parseArgs, parseEnv } from "node:util"
 const help = `Usage: storyloco schema <generate|migrate|check|push> [options]
 
 generate writes the space's component types, for a site Vite doesn't build (a Next site, say);
-the Vite plugin writes them itself. From the schema in code where there is one, the space otherwise.
+the Vite plugin writes them itself. From the schema in code where there is one: an entry that lists
+the blocks, or else the blocks defined beside their components. From the space otherwise.
 check validates the local schema offline; check --remote also fails on space drift.
 push sends the local schema to the space (try --dry-run first).
 
@@ -93,55 +94,8 @@ export async function main(args: string[]) {
 		said(first)
 		if (!values.watch) return
 
-		const again = () =>
-			run().then(said, (error: unknown) =>
-				console.error(error instanceof Error ? error.message : String(error))
-			)
-		if (!first.entry) {
-			console.log("Regenerating from the space every minute.")
-			setInterval(again, 60_000)
-			return
-		}
-		// a schema in code changes when its files do
-		const { watch } = await import("node:fs")
-		let pending: ReturnType<typeof setTimeout> | undefined
-		let watched = new Map<string, ReturnType<typeof watch>>()
-		const follow = (files: Array<string>) => {
-			const next = new Map<string, ReturnType<typeof watch>>()
-			for (const file of files) {
-				const kept = watched.get(file)
-				watched.delete(file)
-				try {
-					next.set(file, kept ?? watch(file, changed))
-				} catch {
-					// gone since it was read: the next run says so
-				}
-			}
-			for (const gone of watched.values()) gone.close()
-			watched = next
-		}
-		/** The files last read from, to go on watching when a run fails: a schema half typed, say */
-		let files = first.files
-		const changed = () => {
-			clearTimeout(pending)
-			pending = setTimeout(async () => {
-				const result = await run().catch((error: unknown) => {
-					console.error(error instanceof Error ? error.message : String(error))
-					return null
-				})
-				if (result) {
-					said(result)
-					files = result.files
-				}
-				// an editor that saves by renaming a new file over the old one leaves the watch on the old,
-				// whether or not what it saved could be read: the save that mends it has to be heard too
-				for (const watcher of watched.values()) watcher.close()
-				watched = new Map()
-				follow(files)
-			}, 100)
-		}
-		follow(files)
-		console.log(`Regenerating as ${first.entry} changes.`)
+		const { keep_generating } = await import("./keep.js")
+		console.log(keep_generating(first, run, said))
 		return
 	}
 

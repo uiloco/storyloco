@@ -34,7 +34,7 @@ import { TAG, purge_with, purged, purges_with, type PurgeOptions } from "../purg
 import type { StoryblokClient } from "../react/client.js"
 import { ConnectStory } from "../react/editor.js"
 import { sitemap, type SitemapConfig, type SitemapStory } from "../sitemap.js"
-import { staging_of } from "../site.js"
+import { staging_deployed } from "../site.js"
 import { EditBarClient } from "./edit_bar.js"
 import {
 	DRAFT,
@@ -194,7 +194,7 @@ export function setup(client: StoryblokClient, options: Options = {}) {
 			query: url.searchParams,
 			kept: store.get(PREVIEW_COOKIE)?.value,
 			token,
-			staging: () => staging_of(url, setting),
+			staging: staging_deployed,
 		})
 		return preview
 	}
@@ -397,7 +397,7 @@ export function setup(client: StoryblokClient, options: Options = {}) {
 		const who = await asked()
 		const draft = who.version === "draft"
 		// staging gets it too, published or not, so a visitor can switch between the two
-		const staged = !who.editor && (dev() || (await staging_of(who.url, setting)))
+		const staged = !who.editor && (dev() || staging_deployed())
 		if (!who.editor && !who.guest && !draft && !staged) return null
 		return {
 			user: who.editor?.user ?? null,
@@ -502,7 +502,7 @@ export function setup(client: StoryblokClient, options: Options = {}) {
 					!!editor ||
 					!!guest ||
 					!!(await previewing(store, back)) ||
-					(dev() ? !!store.get(DEV_PUBLISHED) : await staging_of(url, setting))
+					(dev() ? !!store.get(DEV_PUBLISHED) : staging_deployed())
 				if (owed) await draft_on(store, url)
 				// said no: not asked again for a minute, by which time moxy may be answering
 				else store.set(DRAFT, "0", { ...kept(DRAFT_COOKIE, url), maxAge: 60 })

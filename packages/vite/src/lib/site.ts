@@ -39,3 +39,43 @@ export async function staging_of(
 		(await setting("VERCEL_ENV")) === "preview"
 	)
 }
+
+/** A Railway environment that's a site's staging, by its name: `staging`, `preview`, or one made for a pull request */
+const RAILWAY = /^(staging|preview)$|(^|-)pr-\d+$/i
+
+/**
+ * Whether a deployment is a site's staging, by what its host says of the deployment itself:
+ * a Vercel preview, a Netlify deploy preview or branch deploy, a Railway environment named for
+ * staging, or a Cloudflare build of a branch other than `main`. Undefined where no host says
+ * anything, which is a live site's answer too.
+ *
+ * Never by the request: a hostname is whatever a visitor's request claims it is.
+ */
+export function deployment(get: (name: string) => string | undefined): boolean | undefined {
+	const vercel = get("VERCEL_ENV")
+	if (vercel) return vercel === "preview"
+	const netlify = get("CONTEXT")
+	if (get("NETLIFY") && netlify) return netlify === "deploy-preview" || netlify === "branch-deploy"
+	const railway = get("RAILWAY_ENVIRONMENT_NAME")
+	if (railway) return RAILWAY.test(railway)
+	// Cloudflare says which branch only as a site is built: `storyloco/next/config` keeps the answer
+	const branch = get("CF_PAGES_BRANCH") ?? get("WORKERS_CI_BRANCH")
+	if (branch) return branch !== "main"
+	return undefined
+}
+
+/**
+ * Whether a site Next serves is its staging, where anyone may look at its drafts: by its
+ * deployment (see `deployment`), as it runs or as `storyloco/next/config` found it when the site
+ * was built. `STORYLOCO_STAGING` (`true` or `false`) says so either way; with nothing said, it's
+ * the live site.
+ */
+export function staging_deployed(): boolean {
+	const said = env("STORYLOCO_STAGING")
+	if (said) return said === "true" || said === "1"
+	return (
+		deployment(env) ??
+		// spelled out, for the bundler to put in what the build found
+		(typeof process !== "undefined" && process.env.STORYLOCO_DEPLOYMENT === "staging")
+	)
+}

@@ -1,6 +1,6 @@
 "use client"
 
-import { createElement, useEffect, useRef, type ReactNode } from "react"
+import { createElement, useEffect, useLayoutEffect, useRef, type ReactNode } from "react"
 import {
 	app,
 	inject,
@@ -35,6 +35,44 @@ export type ShellProps = Wiring & {
 	accent?: string
 	/** Text on the accent, where white won't read, like on a light yellow */
 	accent_ink?: string
+}
+
+/** Where a frame keeps the preview's signature, for a page loaded without it; in memory where it may keep nothing */
+const SIGNATURE = "storyloco:preview"
+let signature: string | null = null
+
+/**
+ * Inside the Visual Editor's frame, the signature Storyblok put on the preview's address stays on
+ * it as pages are followed. A browser that blocks cross-site cookies keeps none to say whose
+ * preview this is, so the address is what says it: of what the page asks for next, and of the page
+ * itself when it's loaded again. True when the address was changed.
+ */
+export function keep_signature(): boolean {
+	if (window.self === window.top) return false
+	const url = new URL(location.href)
+	const signed = [...url.searchParams].filter(([name]) => name.startsWith("_storyblok"))
+	const store = (() => {
+		try {
+			return sessionStorage
+		} catch {
+			// a frame that's allowed no storage
+			return null
+		}
+	})()
+	if (url.searchParams.has("_storyblok_tk[token]")) {
+		signature = new URLSearchParams(signed).toString()
+		store?.setItem(SIGNATURE, signature)
+		return false
+	}
+	// asked to end, or to show what's live: not put back by the page it's asked on
+	if (url.searchParams.has("_storyblok")) return false
+	const kept = new URLSearchParams(signature ?? store?.getItem(SIGNATURE) ?? "")
+	// Storyblok's signature is good for an hour: past it, the address would say nothing
+	const age = Date.now() / 1000 - Number(kept.get("_storyblok_tk[timestamp]"))
+	if (!(age < 60 * 60)) return false
+	for (const [name, value] of kept) url.searchParams.set(name, value)
+	history.replaceState(history.state, "", url)
+	return true
 }
 
 /** Set as a sign-in begins, for the page it comes back to; readable here, where the server can't drop it */
@@ -96,6 +134,14 @@ export function EditorShell({
 			set_editing(true)
 		}
 	}, [known])
+
+	// before anything the page asks for next, a link's data as it scrolls into view say, so that
+	// carries the signature too
+	useLayoutEffect(() => {
+		if (keep_signature() && address.current !== null)
+			// the same page, by its whole address: no navigation of the editor's
+			address.current = location.pathname + location.search
+	}, [route])
 
 	// by the browser's own address, as `route` also changes when a router only catches up with it:
 	// its query arriving after the first draw, or the editor's own `replace_state`

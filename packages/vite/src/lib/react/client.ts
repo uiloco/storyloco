@@ -12,6 +12,69 @@ export { env_token }
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- each component types its own blok
 export type BlokComponent = ComponentType<any>
 
+/**
+ * A site's components: by block name, or the modules of an eager `import.meta.glob`, by file.
+ * A glob's own type is `Record<string, unknown>`, so that's what's taken
+ */
+export type Components = Record<string, unknown>
+
+/** A block's name however a file or a component spells it: `FeatureGrid`, `feature-grid`, `feature_grid` */
+const plain = (name: string) => name.replace(/[-_\s]/g, "").toLowerCase()
+
+/** The block a file is named for: `blocks/hero.tsx` and `blocks/hero/index.tsx` are both `hero`'s */
+function block_of(file: string) {
+	const parts = file.split("/")
+	const name = parts.pop()!.split(".")[0]
+	return name === "index" && parts.length ? parts.pop()! : name
+}
+
+// a client component is a function on the server too; a memo or forwardRef one an object with `$$typeof`
+const renders = (value: unknown): value is BlokComponent =>
+	typeof value === "function" ||
+	(typeof value === "object" && value !== null && "$$typeof" in value)
+
+/** The component a block's file exports: its default, or the export named for the block, or its only one */
+function exported(module: Record<string, unknown>, name: string): BlokComponent | undefined {
+	if (renders(module.default)) return module.default
+	const found = Object.entries(module).filter(
+		([key, value]) => key !== "schema" && /^[A-Z]/.test(key) && renders(value)
+	)
+	const own = found.find(([key]) => plain(key) === plain(name))
+	return (own ?? (found.length === 1 ? found[0] : undefined))?.[1] as BlokComponent | undefined
+}
+
+/**
+ * The components by block name, from either way of giving them. A key that's a file's path is a
+ * glob's, and its value the file's module (or its component, for a glob of one export)
+ */
+export function registered(components: Components): Map<string, BlokComponent> {
+	const out = new Map<string, BlokComponent>()
+	for (const [key, value] of Object.entries(components)) {
+		const file = /[/.]/.test(key)
+		const name = file ? block_of(key) : key
+		if (
+			file &&
+			typeof value === "function" &&
+			// a glob without `eager` gives each file as a function to load it with, which is named for
+			// its key as any function written into an object is: no component is named for a path
+			value.name === key
+		)
+			throw new Error(
+				`storyloco: ${key} came as something to load later. Give the components as import.meta.glob("…", { eager: true })`
+			)
+		const component = renders(value)
+			? value
+			: typeof value === "object" && value
+				? exported(value as Record<string, unknown>, name)
+				: undefined
+		if (component) out.set(name, component)
+		// a file beside the blocks that isn't one, a helper say, is nobody's component
+		else if (!file)
+			throw new Error(`storyloco: the "${key}" component isn't something React can render`)
+	}
+	return out
+}
+
 /** Everything a client needs, in one expression */
 export interface ClientOptions {
 	/**
@@ -23,10 +86,11 @@ export interface ClientOptions {
 	/** Passed to `storyblok-js-client`, e.g. `{ region: "us" }`, or `{ endpoint }` to read through a proxy */
 	api?: ISbConfig
 	/**
-	 * The block and template components, by the name of the Storyblok component each renders:
-	 * `{ page: Page, hero: Hero }`
+	 * The block and template components. Every component in a folder, as the bundler finds them:
+	 * `import.meta.glob("../blocks/*.tsx", { eager: true })`, where each file renders the block it's
+	 * named for. Or by the name of the Storyblok component each renders: `{ page: Page, hero: Hero }`
 	 */
-	components?: Record<string, BlokComponent>
+	components?: Components
 	/** Relation fields to resolve on every request, e.g. `["shared.items"]` */
 	relations?: Array<string>
 	/**
@@ -44,12 +108,10 @@ export interface ClientOptions {
  * ```ts
  * // lib/storyblok.ts
  * import { StoryblokClient } from "storyloco/react"
- * import { Page } from "@/blocks/page"
- * import { Hero } from "@/blocks/hero"
  *
  * export const client = new StoryblokClient({
  * 	relations: ["shared.items"],
- * 	components: { page: Page, hero: Hero },
+ * 	components: import.meta.glob("../blocks/*.tsx", { eager: true }),
  * })
  * ```
  */
@@ -64,6 +126,8 @@ export class StoryblokClient {
 	/** Content types that render through another component's template */
 	aliases: Record<string, string>
 
+	/** The registered names, by each one spelled plainly, for a file named as components are */
+	#plain = new Map<string, string>()
 	#token: string | undefined
 	#options: ISbConfig
 	#api: Api | undefined
@@ -79,7 +143,8 @@ export class StoryblokClient {
 	}: ClientOptions = {}) {
 		this.#token = token
 		this.#options = api
-		this.components = new Map(Object.entries(components))
+		this.components = registered(components)
+		for (const name of this.components.keys()) this.#plain.set(plain(name), name)
 		this.relations = relations
 		this.aliases = aliases
 		StoryblokClient.current = this
@@ -122,7 +187,13 @@ export class StoryblokClient {
 
 	/** The component registered under a blok's `component` name, through `aliases` */
 	component(name: string | undefined): BlokComponent | undefined {
-		return name ? this.components.get(this.aliases[name] ?? name) : undefined
+		if (!name) return undefined
+		const wanted = this.aliases[name] ?? name
+		return (
+			this.components.get(wanted) ??
+			// `feature_grid` renders through `FeatureGrid.tsx` or `feature-grid.tsx`
+			this.components.get(this.#plain.get(plain(wanted)) ?? "")
+		)
 	}
 
 	/**
