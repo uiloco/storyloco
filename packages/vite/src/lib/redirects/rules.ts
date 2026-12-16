@@ -168,32 +168,64 @@ export function resolve_in({ exact, wildcards }: Rules, url: URL): string | null
 	}
 }
 
-/** How long a fetched list is used before it's refreshed in the background. */
+/** How long a fetched list is used before it's refreshed in the background, unless a site says. */
 export const MAX_AGE = 60_000
 
+export type Keeping = {
+	/** Reads the list afresh */
+	load: () => Promise<Array<Redirect>>
+	/** The list to start from when the first read fails: one baked in at build, say */
+	baked?: Array<Redirect>
+	/** How long a list is used before it's read again, in milliseconds, asked each time */
+	max_age?: () => number
+	warn?: Warn
+}
+
 /**
- * Rules kept fresh from wherever `load` reads them. The first request waits for the list; after
- * that, one older than `MAX_AGE` keeps serving while a fresh one loads, and a failed load keeps
- * the last good list, or none.
+ * Rules kept fresh from wherever `load` reads them. The first request waits for the list, falling
+ * back to `baked`; after that, a list older than `max_age` keeps serving while a fresh one loads,
+ * and a failed read keeps the last good list and is tried again within a minute. One read runs at
+ * a time.
  */
-export function kept_rules(load: () => Promise<Array<Redirect>>, warn: Warn = console.warn) {
+export function kept_rules({
+	load,
+	baked = [],
+	max_age = () => MAX_AGE,
+	warn = console.warn,
+}: Keeping) {
 	let rules: Promise<Rules> | undefined
 	let loaded_at = 0
-	const failed = (err: unknown) => {
+	/** The last read failed: it's tried again within a minute, however long `max_age` is. */
+	let failed = false
+	/** A read is under way, so another isn't started beside it. */
+	let loading = false
+	const failure = (err: unknown) => {
+		failed = true
 		warn(`Couldn't refresh redirects, keeping the current ones: ${err}`)
 		return undefined
 	}
 	return function current(): Promise<Rules> {
 		if (!rules) {
 			loaded_at = Date.now()
+			loading = true
 			rules = load()
-				.catch(failed)
-				.then((redirects) => build_rules(redirects ?? [], warn))
-		} else if (Date.now() - loaded_at > MAX_AGE) {
+				.catch(failure)
+				.finally(() => (loading = false))
+				.then((redirects) => build_rules(redirects ?? baked, warn))
+			return rules
+		}
+		// a day's wait is for a list that was read: one Storyblok didn't answer for isn't kept that long
+		const age = failed ? Math.min(max_age(), MAX_AGE) : max_age()
+		if (!loading && Date.now() - loaded_at > age) {
 			loaded_at = Date.now()
+			loading = true
 			load()
-				.then((redirects) => (rules = Promise.resolve(build_rules(redirects, warn))))
-				.catch(failed)
+				.then((redirects) => {
+					rules = Promise.resolve(build_rules(redirects, warn))
+					failed = false
+				})
+				.catch(failure)
+				.finally(() => (loading = false))
 		}
 		return rules
 	}

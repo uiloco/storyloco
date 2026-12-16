@@ -33,14 +33,14 @@ test("kept rules wait for the first list, refresh behind a stale one, and surviv
 	let list: Array<Redirect> | "down" = [["/a", "/first"]]
 	let loads = 0
 	const warned: Array<string> = []
-	const current = kept_rules(
-		async () => {
+	const current = kept_rules({
+		load: async () => {
 			loads++
 			if (list === "down") throw new Error("down")
 			return list
 		},
-		(message) => warned.push(message)
-	)
+		warn: (message) => warned.push(message),
+	})
 	setSystemTime(new Date("2026-01-01T00:00:00Z"))
 	expect(to(await current(), "/a")).toBe("/first")
 	expect(to(await current(), "/a")).toBe("/first")
@@ -63,20 +63,48 @@ test("kept rules wait for the first list, refresh behind a stale one, and surviv
 	expect(warned).toHaveLength(1)
 })
 
-test("a first read that fails is no redirects, tried again once it's stale", async () => {
+test("a first read that fails falls back to the baked list, and is tried again within a minute", async () => {
 	let down = true
-	const current = kept_rules(
-		async () => {
+	const current = kept_rules({
+		load: async () => {
 			if (down) throw new Error("down")
 			return [["/a", "/b"]] as Array<Redirect>
 		},
-		() => {}
-	)
+		baked: [["/a", "/baked"]],
+		max_age: () => 24 * 60 * 60_000,
+		warn: () => {},
+	})
 	setSystemTime(new Date("2026-01-01T00:00:00Z"))
-	expect(to(await current(), "/a")).toBeNull()
+	// the list baked in stands in, and a day's wait isn't kept for a read that failed
+	expect(to(await current(), "/a")).toBe("/baked")
 	down = false
 	setSystemTime(new Date(Date.now() + MAX_AGE + 1))
 	await current()
 	await Bun.sleep(0)
 	expect(to(await current(), "/a")).toBe("/b")
+})
+
+test("a list is kept as long as the site says, and one read runs at a time", async () => {
+	let loads = 0
+	let release = () => {}
+	const current = kept_rules({
+		load: async () => {
+			if (++loads > 1) await new Promise<void>((done) => (release = done))
+			return [["/a", `/${loads}`]] as Array<Redirect>
+		},
+		max_age: () => 2 * 60 * 60_000,
+	})
+	setSystemTime(new Date("2026-01-01T00:00:00Z"))
+	expect(to(await current(), "/a")).toBe("/1")
+	setSystemTime(new Date(Date.now() + 60 * 60_000))
+	await current()
+	expect(loads).toBe(1)
+
+	// two hours on, the next request starts one read, and those beside it start no more
+	setSystemTime(new Date(Date.now() + 61 * 60_000))
+	await current()
+	setSystemTime(new Date(Date.now() + 3 * 60 * 60_000))
+	await current()
+	expect(loads).toBe(2)
+	release()
 })

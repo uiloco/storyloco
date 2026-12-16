@@ -1,51 +1,57 @@
 import type { Handle } from "../kit.js"
 import { Logger } from "../shared/logger.js"
+import { milliseconds, type Duration } from "../duration.js"
 import { fetch_redirects, type Redirect } from "./fetch.js"
-import { build_rules as build, resolve_in, type Rules } from "./rules.js"
+import { MAX_AGE, build_rules, kept_rules, resolve_in, type Rules } from "./rules.js"
 
 const name = "vite-storyblok-redirects"
 const logger = new Logger(name)
-const build_rules = (redirects: Array<Redirect>) =>
-	build(redirects, (message) => logger.warn(message))
+const warn = (message: string) => logger.warn(message)
 
-/** How long a fetched list is used before it's refreshed in the background. */
-const MAX_AGE = 60_000
+export type RedirectsOptions = {
+	/**
+	 * How long a fetched list is used before it's read again from Storyblok: `"15 min"`, `"2hr"`,
+	 * `"1 day"`, `"weekly"`, or milliseconds as a number. A minute by default. A new redirect shows
+	 * within this long. Each refresh is a request to Storyblok per hundred redirects, on every server
+	 * that's running, and each counts against the space's API requests: a minute apart, two hundred
+	 * redirects are up to 2,880 requests a day on one server.
+	 */
+	refresh_every?: Duration
+}
 
-let rules: Promise<Rules> | undefined
-let refresh: (() => Promise<Array<Redirect>>) | undefined
-let fetched_at = 0
+let max_age = MAX_AGE
+
+let keeper: Promise<() => Promise<Rules>> | undefined
 
 /**
  * The current rules. The first request waits for the live datasource, falling back to the list baked
- * in at build; after that, a list older than MAX_AGE keeps serving while a fresh one loads, and a
- * failed refresh keeps the last good list.
+ * in at build; after that, a list older than `max_age` keeps serving while a fresh one loads, and a
+ * failed refresh keeps the last good list and is tried again within a minute.
  */
 async function current_rules(): Promise<Rules> {
-	rules ??= (async () => {
+	keeper ??= (async () => {
 		let config: { redirects: Array<Redirect>; datasource: string; token: string }
 		try {
 			// @ts-expect-error - virtual module resolved at runtime by vite plugin
 			config = await import("virtual:storyblok-redirects")
 		} catch (err) {
 			logger.warn(`Failed to load redirects from virtual module, using no redirects: ${err}`)
-			return build_rules([])
+			const none = build_rules([], warn)
+			return async () => none
 		}
-		refresh = config.token ? () => fetch_redirects(config.datasource, config.token) : undefined
-		fetched_at = Date.now()
-		return build_rules((await refresh?.().catch(warn)) ?? config.redirects)
+		// without a token there's nothing to read again: the list baked in at build is the list
+		if (!config.token) {
+			const baked = build_rules(config.redirects, warn)
+			return async () => baked
+		}
+		return kept_rules({
+			load: () => fetch_redirects(config.datasource, config.token),
+			baked: config.redirects,
+			max_age: () => max_age,
+			warn,
+		})
 	})()
-
-	if (refresh && Date.now() - fetched_at > MAX_AGE) {
-		fetched_at = Date.now()
-		refresh()
-			.then((redirects) => (rules = Promise.resolve(build_rules(redirects))))
-			.catch(warn)
-	}
-	return rules
-}
-
-function warn(err: unknown): undefined {
-	logger.warn(`Couldn't refresh redirects, keeping the current ones: ${err}`)
+	return (await keeper)()
 }
 
 /** The redirect a request is owed, if any, by the current rules. */
@@ -60,4 +66,19 @@ export const handle_redirects: Handle = async ({ event, resolve }) => {
 	logger.info(`Redirecting ${event.url.pathname}${event.url.search || ""} -> ${target}`)
 
 	return new Response(null, { status: 308, headers: { Location: target } })
+}
+
+/**
+ * `handle_redirects`, reading its list again as often as `refresh_every` says. The list is the
+ * server's one, so this sets it for `handle_redirects` wherever else it's used too.
+ *
+ * @example
+ * ```ts
+ * // for a site whose redirects rarely change
+ * export const handle = sequence(redirects_with({ refresh_every: "2hr" }), my_hook)
+ * ```
+ */
+export function redirects_with({ refresh_every = MAX_AGE }: RedirectsOptions = {}): Handle {
+	max_age = milliseconds(refresh_every)
+	return handle_redirects
 }

@@ -1126,6 +1126,10 @@ in: the list is read on a server's first request and refreshed behind the scenes
 old, so a redirect an editor adds is live without a deploy, and a Storyblok that can't be
 reached leaves the last list in place.
 
+Each refresh counts against the space's API requests, so a site whose redirects rarely change
+can keep its list longer, as the SvelteKit hook can: `redirects: { refresh_every: '2hr' }`, with
+`datasource` beside it for one that isn't called `redirects`.
+
 #### Not there yet
 
 - **A block's schema inside its component.** A `.svelte` file can hold its own `schema`; a
@@ -1456,6 +1460,19 @@ The plugin will:
 - Limit a redirect to one domain when its name is a full URL: `https://old.example/pricing` only applies to requests for `old.example` (with or without `www.`) and wins there over a plain `/pricing` entry. Exact entries come before wildcards, so a plain `/blog/a` still wins over `https://old.example/blog/*`. The domain is read from the request's URL, so this needs a deployment that passes the real host through (with adapter-node, not a fixed `ORIGIN`)
 
 Redirects stay live without a rebuild: the handle fetches the datasource on a server's first request, then serves from memory and refreshes in the background once the list is a minute old. If Storyblok can't be reached, it keeps the last list it had, or the one baked in at build.
+
+Each refresh is a request to Storyblok per hundred redirects, on every server that's running, and each counts against the space's monthly API requests: a minute apart, two hundred redirects are up to 2,880 requests a day on one server. A site whose redirects rarely change can refresh less often, and a new redirect then shows within that long:
+
+```typescript
+// src/hooks.server.ts
+export const handle = sequence(storyloco({ redirects: { refresh_every: '2hr' } }), my_hook)
+
+// or, with the hooks used separately
+import { redirects_with } from 'storyloco/hooks'
+export const handle = sequence(redirects_with({ refresh_every: '1 day' }), editor, version, cache)
+```
+
+`refresh_every` is typed, so an editor completes it and a typo doesn't compile: a count and a unit (`'30s'`, `'15 min'`, `'2hr'`, `'1 day'`, `'2 weeks'`), `'hourly'`, `'daily'` or `'weekly'`, or milliseconds as a number.
 
 ## 🔧 Development
 

@@ -16,7 +16,8 @@ import { LIVE } from "../editor/version.js"
 import { EDITOR_COOKIE } from "../middleware.js"
 import { DEV_PUBLISHED, PREVIEW_COOKIE, PREVIEW_COOKIE_OPTIONS, previewed } from "../preview.js"
 import { fetch_redirects } from "../redirects/fetch.js"
-import { kept_rules, resolve_in } from "../redirects/rules.js"
+import { milliseconds, type Duration } from "../duration.js"
+import { MAX_AGE, kept_rules, resolve_in } from "../redirects/rules.js"
 import { env_token, staging_of } from "../site.js"
 import {
 	BYPASS,
@@ -57,9 +58,11 @@ export interface ProxyOptions {
 	/**
 	 * Redirects kept in a Storyblok datasource, each entry's name the address to leave and its
 	 * value where to: `true` for the datasource called `redirects`, or its name. Read on a
-	 * server's first request and again each minute, so an editor's change needs no deploy
+	 * server's first request and again each minute, so an editor's change needs no deploy; or as
+	 * often as `refresh_every` says (`"2hr"`, `"1 day"`), for a site whose redirects rarely change,
+	 * since each read is a request to Storyblok per hundred redirects
 	 */
-	redirects?: boolean | string
+	redirects?: boolean | string | { datasource?: string; refresh_every?: Duration }
 	/**
 	 * The site's own proxy, run for every request storyloco has nothing to say about: return a
 	 * response to answer with it, or nothing to carry on to the page
@@ -100,16 +103,25 @@ export function storyloco({
 	const paths = ways.filter((way) => !way.startsWith("?")).map(trim)
 	// the token given here, as the site's client has it, finds the space where the environment has neither
 	const site_token = async () => (typeof given_token === "string" && given_token) || env_token()
-	const datasource = redirects === true ? "redirects" : redirects
+	const redirecting = typeof redirects === "object" ? redirects : {}
+	const datasource =
+		typeof redirects === "string"
+			? redirects
+			: redirects
+				? (redirecting.datasource ?? "redirects")
+				: ""
+	// read as the proxy's made, so a length of time that can't be read is said when the server starts
+	const max_age = milliseconds(redirecting.refresh_every ?? MAX_AGE)
 	/** A datasource's rules, per token: a site serving several spaces has each one's own */
 	const lists = new Map<string, ReturnType<typeof kept_rules>>()
 	const rules_for = (token: string) => {
 		let rules = lists.get(token)
 		if (!rules && datasource) {
-			rules = kept_rules(
-				() => fetch_redirects(datasource, token),
-				(message) => console.warn(`storyloco: ${message}`)
-			)
+			rules = kept_rules({
+				load: () => fetch_redirects(datasource, token),
+				max_age: () => max_age,
+				warn: (message) => console.warn(`storyloco: ${message}`),
+			})
 			lists.set(token, rules)
 		}
 		return rules

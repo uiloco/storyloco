@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test"
 import { createHash } from "node:crypto"
 import { NextRequest, NextResponse } from "next/server"
 import { storyloco } from "./proxy.js"
@@ -306,6 +306,21 @@ describe("redirects", () => {
 		expect(location(await proxy(page("/old", { headers: { rsc: "1" } })))).toBe(`${SITE}/new`)
 		expect(asked[0].searchParams.get("datasource")).toBe("moved")
 		expect(passed(await proxy(page("/old", { method: "POST" })))).toBe(true)
+	})
+
+	test("a site says which datasource, and how long its list is kept", async () => {
+		const proxy = storyloco({ redirects: { datasource: "moved", refresh_every: "2hr" } })
+		expect(location(await proxy(page("/old")))).toBe(`${SITE}/new`)
+		expect(asked[0].searchParams.get("datasource")).toBe("moved")
+		setSystemTime(new Date(Date.now() + 60 * 60_000))
+		try {
+			await proxy(page("/old"))
+			expect(asked).toHaveLength(1)
+		} finally {
+			setSystemTime()
+		}
+		// @ts-expect-error a length of time that can't be read is said as the proxy's made
+		expect(() => storyloco({ redirects: { refresh_every: "soon" } })).toThrow()
 	})
 
 	test("the editor's routes are never redirected, and nothing's read unless asked for", async () => {
