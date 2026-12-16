@@ -102,7 +102,7 @@ const AGAIN = "x-storyloco-again"
 const SIGNED = "_storyblok_tk[token]"
 
 /**
- * storyloco's proxy for a Next site: `proxy.ts` beside `app`, or `middleware.ts` before Next 16.
+ * storyloco's proxy for a Next site: `proxy.ts` beside `app`.
  *
  * @example
  * ```ts

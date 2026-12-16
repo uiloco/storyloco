@@ -55,7 +55,7 @@
         "@storyblok/field-plugin": "^1.7.1",
         "@storyblok/svelte": "^8.0.0",
         "@sveltejs/kit": "^2.0.0 || ^3.0.0",
-        "next": "^15.1.0 || ^16.0.0",
+        "next": "^16.3.0",
         "react": "^19.0.0",
         "storyblok-js-client": "^7.0.0",
         "svelte": "^5.0.0",
