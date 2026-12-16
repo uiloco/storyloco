@@ -13,7 +13,7 @@ interface Options {
 /**
  * @remarks
  * Vite plugin that bakes a Storyblok datasource's redirects into the build, along with what
- * `handle_redirects` needs to keep them live: it refreshes them from Storyblok every minute.
+ * `handle_redirects` needs to keep them live: it refreshes them from Storyblok every minute, or as often as the site says.
  *
  * @param [options] - The options for the plugin.
  * @param [options.datasource] - The Storyblok datasource name to fetch redirects from. Defaults to 'redirects'.

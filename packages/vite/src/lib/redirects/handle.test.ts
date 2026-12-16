@@ -30,7 +30,7 @@ afterAll(() => {
 	setSystemTime()
 })
 
-const { handle_redirects } = await import("./handle.js")
+const { handle_redirects, redirects_with } = await import("./handle.js")
 
 const visit = async (path: string, origin = "https://example.com") => {
 	const response = await handle_redirects({
@@ -92,4 +92,30 @@ test("the list is refreshed every minute, keeping the last good one", async () =
 	await settle()
 	expect(await visit("/old")).toBe("/newer")
 	expect(fetches).toHaveBeenCalledTimes(3)
+})
+
+test("a site says how long a list is used before it's refreshed", async () => {
+	live = [{ name: "/old", value: "/newest" }]
+	redirects_with({ refresh: 3_600_000 })
+	const before = fetches.mock.calls.length
+
+	// the failed refresh above was at 12:02:02; nothing is asked for an hour from then
+	setSystemTime(new Date("2026-10-07T13:02:00Z"))
+	expect(await visit("/old")).toBe("/newer")
+	await settle()
+	expect(fetches).toHaveBeenCalledTimes(before)
+
+	setSystemTime(new Date("2026-10-07T13:02:03Z"))
+	await visit("/old")
+	await settle()
+	expect(await visit("/old")).toBe("/newest")
+	expect(fetches).toHaveBeenCalledTimes(before + 1)
+
+	// back to a minute, as a site that says nothing gets
+	redirects_with()
+	live = [{ name: "/old", value: "/last" }]
+	setSystemTime(new Date("2026-10-07T13:03:04Z"))
+	await visit("/old")
+	await settle()
+	expect(await visit("/old")).toBe("/last")
 })

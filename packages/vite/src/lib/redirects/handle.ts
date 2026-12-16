@@ -120,8 +120,20 @@ function build_rules(redirects: Array<Redirect>): Rules {
 	return rules
 }
 
-/** How long a fetched list is used before it's refreshed in the background. */
+/** How long a fetched list is used before it's refreshed in the background, unless a site says. */
 const MAX_AGE = 60_000
+
+export type RedirectsOptions = {
+	/**
+	 * How long a fetched list is used before it's refreshed, in milliseconds; a minute by default. A
+	 * new redirect shows within this long. Each refresh is a request to Storyblok per hundred
+	 * redirects, on every server that's running, and each counts against the space's API requests:
+	 * a minute apart, two hundred redirects are up to 2,880 requests a day on one server.
+	 */
+	refresh?: number
+}
+
+let max_age = MAX_AGE
 
 let rules: Promise<Rules> | undefined
 let refresh: (() => Promise<Array<Redirect>>) | undefined
@@ -129,7 +141,7 @@ let fetched_at = 0
 
 /**
  * The current rules. The first request waits for the live datasource, falling back to the list baked
- * in at build; after that, a list older than MAX_AGE keeps serving while a fresh one loads, and a
+ * in at build; after that, a list older than `max_age` keeps serving while a fresh one loads, and a
  * failed refresh keeps the last good list.
  */
 async function current_rules(): Promise<Rules> {
@@ -147,7 +159,7 @@ async function current_rules(): Promise<Rules> {
 		return build_rules((await refresh?.().catch(warn)) ?? config.redirects)
 	})()
 
-	if (refresh && Date.now() - fetched_at > MAX_AGE) {
+	if (refresh && Date.now() - fetched_at > max_age) {
 		fetched_at = Date.now()
 		refresh()
 			.then((redirects) => (rules = Promise.resolve(build_rules(redirects))))
@@ -215,4 +227,19 @@ export const handle_redirects: Handle = async ({ event, resolve }) => {
 	logger.info(`Redirecting ${event.url.pathname}${event.url.search || ""} -> ${target}`)
 
 	return new Response(null, { status: 308, headers: { Location: target } })
+}
+
+/**
+ * `handle_redirects`, refreshing its list as often as `refresh` says. The list is the server's one,
+ * so this sets it for `handle_redirects` wherever else it's used too.
+ *
+ * @example
+ * ```ts
+ * // an hour between refreshes, for a site whose redirects rarely change
+ * export const handle = sequence(redirects_with({ refresh: 3_600_000 }), my_hook)
+ * ```
+ */
+export function redirects_with({ refresh = MAX_AGE }: RedirectsOptions = {}): Handle {
+	max_age = refresh
+	return handle_redirects
 }
