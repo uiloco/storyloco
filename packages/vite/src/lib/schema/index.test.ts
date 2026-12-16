@@ -86,3 +86,20 @@ test("seo() is the plain field, and include names its extra sections in an optio
 	// @ts-expect-error only known groups
 	seo({ include: ["faq"] })
 })
+
+test("s is every helper under one name, and nothing else", async () => {
+	const all = await import("./index.js")
+	const { s } = all
+	expect(s.block).toBe(all.block)
+	expect(s.richtext).toBe(all.richtext)
+	expect(s.schema).toBe(defineSchema)
+	const built = s.block("hero", { title: s.text({ required: true }), body: s.bloks(["hero"]) })
+	expect(built).toEqual(
+		all.block("hero", { title: all.text({ required: true }), body: all.bloks(["hero"]) })
+	)
+	// a helper added to the module is added to `s`: its own are the ones named in lower case
+	const own = Object.entries(all)
+		.filter(([name, value]) => typeof value === "function" && /^[a-z0-9_]+$/.test(name))
+		.map(([name]) => name)
+	expect(Object.keys(s).sort()).toEqual(own.sort())
+})

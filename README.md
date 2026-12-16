@@ -900,14 +900,14 @@ export const client = new StoryblokClient({
 Turbopack's, in Next 16; with webpack or Next 15, name them: `components: { page: Page, hero: Hero }`.
 
 **`lib/storyblok.server.ts`**, the reads, at the version each request is owed, and the two
-components the editor needs:
+components a site renders with:
 
 ```typescript
 import { setup } from 'storyloco/next'
 import { client } from './storyblok'
 
 export const storyblok = setup(client)
-export const { EditBar, Connect } = storyblok
+export const { EditBar, Story } = storyblok
 ```
 
 **`proxy.ts`** (`middleware.ts` before Next 16, exporting it as `middleware`), which tells
@@ -949,42 +949,40 @@ export default function Layout({ children }: { children: React.ReactNode }) {
 }
 ```
 
-Then a page is a read and a `Block`:
+Then a page is a read and a `Story`:
 
 ```tsx
 // app/[[...slug]]/page.tsx
-import { Block } from 'storyloco/react'
-import { Connect, storyblok } from '@/lib/storyblok.server'
+import { Story, storyblok } from '@/lib/storyblok.server'
 
 type Props = { params: Promise<{ slug?: Array<string> }> }
 
 export default async function Page({ params }: Props) {
 	const { slug } = await params
-	const story = await storyblok.story(slug?.join('/') || 'home') // a missing story is notFound()
-	return (
-		<>
-			<Block blok={story.content} />
-			<Connect story={story} />
-		</>
-	)
+	// a missing story is notFound()
+	return <Story story={await storyblok.story(slug?.join('/') || 'home')} />
 }
 ```
 
-and a block is its schema and the component that takes its `blok`, in one file:
+`Story` renders the story through its content type's component and tells the editor which story
+the page shows. Its two halves are there for a page that lays a story out its own way:
+`<Block blok={story.content} />` from `storyloco/react`, and `<storyblok.Connect story={story} />`.
+
+A block is its schema and the component that takes its `blok`, in one file:
 
 ```tsx
 // blocks/hero.tsx
-import { attrs, image, link_attrs, richtext, Blocks, Video } from 'storyloco/react'
-import { asset, block, bloks, link, mux, richtext as rich, text, type Props } from 'storyloco/schema'
+import { attrs, image, link_attrs, Blocks, RichText, Video } from 'storyloco/react'
+import { s, type Props } from 'storyloco/schema'
 
-export const schema = block('hero', {
-	headline: text({ required: true }),
-	photo: asset(),
-	text: rich(),
-	link: link(),
-	label: text(),
-	film: mux(),
-	columns: bloks(['column'])
+export const schema = s.block('hero', {
+	headline: s.text({ required: true }),
+	photo: s.asset(),
+	text: s.richtext(),
+	link: s.link(),
+	label: s.text(),
+	film: s.mux(),
+	columns: s.bloks(['column'])
 })
 
 export function Hero({ blok }: Props<'hero'>) {
@@ -992,7 +990,7 @@ export function Hero({ blok }: Props<'hero'>) {
 		<section {...attrs(blok)}>
 			<h1>{blok.headline}</h1>
 			<img {...image(blok.photo, { width: 1200, height: 675 })} alt={blok.photo?.alt ?? ''} />
-			<div dangerouslySetInnerHTML={{ __html: richtext(blok.text) }} />
+			<RichText doc={blok.text} className="prose" />
 			<a {...link_attrs(blok.link)}>{blok.label}</a>
 			<Video video={blok.film} />
 			<Blocks bloks={blok.columns} />
@@ -1007,9 +1005,19 @@ glob registers the component, and `storyloco schema push` sends the block to the
 taken out of what Next builds, with whatever only it used. See
 [Schemas beside their components](#schemas-beside-their-components).
 
+`s` is every schema helper under one name, so a field's helper never shares a name with what
+renders it; each is importable by its own name too (`block`, `text`, `richtext`…).
+
 `attrs(blok)` is what makes a block clickable in the Visual Editor and on the site, plus its
 `id` when the block has an `anchor`. `image()` gives `src`, `srcSet`, `sizes`, the dimensions and
 the focus point, to spread onto an `<img>`; `Video` is a `<video>` playing a Mux field's stream.
+
+`RichText` renders a rich text field as elements, the same markup `richtext()` writes as HTML: a
+block embedded in the text renders through its own component, and `components` hands any kind
+of node or mark to one of the site's, `<RichText doc={blok.text} components={{ link: SiteLink }} />`
+for links through `next/link`, say. It adds no element of its own unless it's given a `className`
+or another attribute, and then it's a `div`, or `as`.
+
 `Block` and `Blocks` work in Server and Client Components alike, and a block is a Server
 Component unless its file says `'use client'`.
 
@@ -1090,8 +1098,8 @@ again in Storyblok signs another.
 ⌘⇧E (or `/admin`) to sign in, the badge in the corner, Publish, shared drafts. Two ways for a
 page to take part:
 
-- **Rendered on the server**, as above. `<Connect story={story} />` tells the editor
-  which story the page shows (it renders nothing, and for visitors sends nothing). A change shows
+- **Rendered on the server**, as above. `Story` tells the editor which story the page shows
+  (through `Connect`, which renders nothing, and for visitors sends nothing). A change shows
   when it's saved: the page is rendered again in place, keeping its client state.
 - **Live as it's typed.** Pass the story to a Client Component and render it through `useStory`,
   and every keystroke in the editor, or in Storyblok's Visual Editor, is on the page at once:
@@ -1122,7 +1130,7 @@ const carousel = useUnlessEditing(node => start_carousel(node)) // a ref callbac
 
 `signin()`, `signout()`, `set_editing()` and `publish()` are there for a site's own controls,
 and the edit bar takes the same `--editor-*` custom properties, or
-`<EditBar accent="var(--brand)" />`. Both components are on `storyblok` too, for a site that
+`<EditBar accent="var(--brand)" />`. The components are on `storyblok` too, for a site that
 would rather write `<storyblok.EditBar />`.
 
 #### Options
@@ -1285,7 +1293,8 @@ export default schema({ blocks: { page, hero } })
 ```
 
 The helpers are `schema`, `block`, `field`, `folder`, `datasource`, and `field_plugin`, with
-`hide_when` and `required_when` for conditions. Upstream types and original helper names remain
+`hide_when` and `required_when` for conditions, each also under the one name `s`
+(`import { s } from 'storyloco/schema'`, then `s.block(…)`, `s.text()`). Upstream types and original helper names remain
 available. For a named export, use `import { define_schema } from 'storyloco/schema'` followed by
 `export const schema = define_schema({ blocks: { page, hero } })`.
 

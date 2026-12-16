@@ -223,3 +223,24 @@ test("two files defining one block, or a schema that isn't a block, are said by 
 test("no entry and no blocks is no schema in code", async () => {
 	expect(await load_project(await project({ "package.json": "{}", "app/page.tsx": "" }))).toBeNull()
 })
+
+test("the helpers under one name are read, and leave with the schema", () => {
+	const source = `import { attrs, richtext } from "storyloco/react"
+import { s, type Props } from "storyloco/schema"
+
+export const schema = s.block("hero", { headline: s.text({ required: true }), text: s.richtext() })
+
+export function Hero({ blok }: Props<"hero">) {
+	return <section {...attrs(blok)} dangerouslySetInnerHTML={{ __html: richtext(blok.text) }} />
+}
+`
+	const only = component_schema(source, parse)
+	expect(only).toContain(`from "storyloco/schema"`)
+	expect(only).toContain("s.richtext()")
+	expect(only).not.toContain("storyloco/react")
+	const shipped = strip_component_schema(source, parse)!
+	// the component's own `richtext` is the one that stays
+	expect(shipped).toContain("richtext(blok.text)")
+	expect(shipped).not.toContain("storyloco/schema")
+	expect(shipped).not.toContain("s.block")
+})

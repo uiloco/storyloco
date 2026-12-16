@@ -2,7 +2,7 @@ import { revalidateTag } from "next/cache"
 import { cookies, draftMode, headers } from "next/headers"
 import { notFound } from "next/navigation"
 import { after } from "next/server"
-import { cache, createElement, type ReactNode } from "react"
+import { cache, createElement, Fragment, type ReactNode } from "react"
 import type {
 	ISbLink,
 	ISbLinks,
@@ -31,6 +31,7 @@ import {
 import { LIVE } from "../editor/version.js"
 import { DEV_PUBLISHED, PREVIEW_COOKIE, previewed } from "../preview.js"
 import { TAG, purge_with, purged, purges_with, type PurgeOptions } from "../purge.js"
+import { Block } from "../react/block.js"
 import type { StoryblokClient } from "../react/client.js"
 import { ConnectStory } from "../react/editor.js"
 import { sitemap, type SitemapConfig, type SitemapStory } from "../sitemap.js"
@@ -458,6 +459,37 @@ export function setup(client: StoryblokClient, options: Options = {}) {
 		return createElement(ConnectStory, { story })
 	}
 
+	/**
+	 * A story, rendered: its content through the component its content type is registered to, and
+	 * the editor told which story the page shows. The whole of a page that's one story; `Block`
+	 * and `Connect` are its two halves, for a page that lays its story out some other way. Other
+	 * props go to the story's component, beside its `blok`.
+	 *
+	 * @example
+	 * ```tsx
+	 * export default async function Page({ params }: Props) {
+	 * 	const { slug } = await params
+	 * 	return <Story story={await storyblok.story(slug?.join("/") || "home")} />
+	 * }
+	 * ```
+	 */
+	function Story({
+		story,
+		...rest
+	}: { story: ISbStoryData | null | undefined } & Record<string, unknown>): ReactNode {
+		if (!story) return null
+		// a content type with no component of its own yet renders as a page, as `template` has it
+		const Component = client.template(story)
+		return createElement(
+			Fragment,
+			null,
+			Component
+				? createElement(Component, { ...rest, blok: story.content })
+				: createElement(Block, { ...rest, blok: story.content }),
+			createElement(Connect, { story })
+		)
+	}
+
 	/** Draft mode on, and noted as storyloco's own, so the proxy may turn it off once nobody's owed it */
 	async function draft_on(store: Awaited<ReturnType<typeof cookies>>, url: URL) {
 		;(await draftMode()).enable()
@@ -545,6 +577,7 @@ export function setup(client: StoryblokClient, options: Options = {}) {
 		editor,
 		EditBar,
 		Connect,
+		Story,
 		handlers: { GET: handle, POST: handle },
 		/**
 		 * Revalidate what the site has cached, once warm servers have had time to see the change.

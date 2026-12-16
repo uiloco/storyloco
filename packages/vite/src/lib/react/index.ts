@@ -6,6 +6,7 @@ export { StoryblokClient, type BlokComponent, type ClientOptions } from "./clien
 export { Block, Blocks } from "./block.js"
 export { attrs, editable } from "./attrs.js"
 export { image, type Asset } from "./image.js"
+export { RichText, type RichTextComponents, type RichTextProps } from "./richtext.js"
 export { Video, stream, has_stream, type StreamOptions, type Streamable } from "./video.js"
 export {
 	href,

@@ -140,8 +140,8 @@ export function link_attrs(link?: Link): { href?: string; target?: string; rel?:
 	return { href: href(link), target, rel: opens && !safe ? `noopener ${rel ?? ""}`.trim() : rel }
 }
 
-type RichNode = Parameters<typeof renderRichText>[0]
-type Loose = {
+export type RichNode = Parameters<typeof renderRichText>[0]
+export type Loose = {
 	type?: string
 	attrs?: Record<string, unknown>
 	content?: Array<Loose>
@@ -149,7 +149,7 @@ type Loose = {
 }
 
 // `resolve_links` hangs the whole `story` on a link mark, which Storyblok would write out as an attribute
-const story_links = (node: Loose): Loose => ({
+export const story_links = (node: Loose): Loose => ({
 	...node,
 	...(node.content && { content: node.content.map(story_links) }),
 	...(node.marks && {
