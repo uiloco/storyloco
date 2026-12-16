@@ -96,7 +96,7 @@ test("the list is refreshed every minute, keeping the last good one", async () =
 
 test("a site says how long a list is used before it's refreshed", async () => {
 	live = [{ name: "/old", value: "/newest" }]
-	redirects_with({ refresh: 3_600_000 })
+	redirects_with({ refresh_every: "1 hour" })
 	const before = fetches.mock.calls.length
 
 	// the failed refresh above was at 12:02:02; nothing is asked for an hour from then

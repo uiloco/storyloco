@@ -1177,12 +1177,14 @@ Each refresh is a request to Storyblok per hundred redirects, on every server th
 
 ```typescript
 // src/hooks.server.ts
-export const handle = sequence(storyloco({ redirects: { refresh: 3_600_000 } }), my_hook) // hourly
+export const handle = sequence(storyloco({ redirects: { refresh_every: '2hr' } }), my_hook)
 
 // or, with the hooks used separately
 import { redirects_with } from 'storyloco/hooks'
-export const handle = sequence(redirects_with({ refresh: 3_600_000 }), editor, version, cache)
+export const handle = sequence(redirects_with({ refresh_every: '1 day' }), editor, version, cache)
 ```
+
+`refresh_every` is typed, so an editor completes it and a typo doesn't compile: a count and a unit (`'30s'`, `'15 min'`, `'2hr'`, `'1 day'`, `'2 weeks'`), `'hourly'`, `'daily'` or `'weekly'`, or milliseconds as a number.
 
 ## 🔧 Development
 

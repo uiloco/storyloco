@@ -33,6 +33,7 @@ export {
 	type ChoiceOptions,
 	type PurgeOptions,
 } from "./cache.js"
+export { milliseconds, type Duration } from "./duration.js"
 export { editor_version }
 
 /** Keeps a Storyblok preview going past its first page; kept in step with `middleware.ts` */
@@ -219,7 +220,7 @@ export type StorylocoOptions = {
 	version?: Parameters<typeof versioned>[0]
 	/**
 	 * The redirects hook, for a site with the `redirects()` Vite plugin; false without. Its options
-	 * say how often the list is read again from Storyblok: `{ refresh: 3_600_000 }` for hourly
+	 * say how often the list is read again from Storyblok: `{ refresh_every: "2hr" }`
 	 */
 	redirects?: RedirectsOptions | boolean
 }
