@@ -5,9 +5,13 @@ import { site_token, staging } from "./settings.js"
 import { sequence } from "@sveltejs/kit/hooks"
 import { cache, type CacheOptions } from "./cache.js"
 import { editor, type EditorOptions } from "./editor/server.js"
-import { handle_redirects } from "./redirects/handle.js"
+import { redirects_with, type RedirectsOptions } from "./redirects/handle.js"
 
-export { handle_redirects as redirects } from "./redirects/handle.js"
+export {
+	handle_redirects as redirects,
+	redirects_with,
+	type RedirectsOptions,
+} from "./redirects/handle.js"
 export {
 	CHANGES,
 	EXPLAIN,
@@ -29,6 +33,7 @@ export {
 	type ChoiceOptions,
 	type PurgeOptions,
 } from "./cache.js"
+export { milliseconds, type Duration } from "./duration.js"
 export { editor_version }
 
 /** Keeps a Storyblok preview going past its first page; kept in step with `middleware.ts` */
@@ -213,8 +218,11 @@ export type StorylocoOptions = {
 	cache?: CacheOptions | false
 	/** The `version` hook's options */
 	version?: Parameters<typeof versioned>[0]
-	/** The redirects hook, for a site with the `redirects()` Vite plugin; false without */
-	redirects?: boolean
+	/**
+	 * The redirects hook, for a site with the `redirects()` Vite plugin; false without. Its options
+	 * say how often the list is read again from Storyblok: `{ refresh_every: "2hr" }`
+	 */
+	redirects?: RedirectsOptions | boolean
 }
 
 /**
@@ -236,7 +244,7 @@ export function storyloco({
 	redirects = true,
 }: StorylocoOptions = {}) {
 	const hooks = [
-		redirects && handle_redirects,
+		redirects && redirects_with(redirects === true ? undefined : redirects),
 		editing !== false && editor(editing),
 		versioned(versioning),
 		caching !== false && cache(caching),

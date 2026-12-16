@@ -1173,6 +1173,19 @@ The plugin will:
 
 Redirects stay live without a rebuild: the handle fetches the datasource on a server's first request, then serves from memory and refreshes in the background once the list is a minute old. If Storyblok can't be reached, it keeps the last list it had, or the one baked in at build.
 
+Each refresh is a request to Storyblok per hundred redirects, on every server that's running, and each counts against the space's monthly API requests: a minute apart, two hundred redirects are up to 2,880 requests a day on one server. A site whose redirects rarely change can refresh less often, and a new redirect then shows within that long:
+
+```typescript
+// src/hooks.server.ts
+export const handle = sequence(storyloco({ redirects: { refresh_every: '2hr' } }), my_hook)
+
+// or, with the hooks used separately
+import { redirects_with } from 'storyloco/hooks'
+export const handle = sequence(redirects_with({ refresh_every: '1 day' }), editor, version, cache)
+```
+
+`refresh_every` is typed, so an editor completes it and a typo doesn't compile: a count and a unit (`'30s'`, `'15 min'`, `'2hr'`, `'1 day'`, `'2 weeks'`), `'hourly'`, `'daily'` or `'weekly'`, or milliseconds as a number.
+
 ## 🔧 Development
 
 ### Prerequisites
