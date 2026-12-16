@@ -233,8 +233,13 @@ export function setup(client: StoryblokClient, options: Options = {}) {
 		try {
 			return (await draftMode()).isEnabled
 		} catch (e) {
-			// outside a request, like a script: nobody's asking
-			if (e instanceof Error && /outside a request scope/.test(e.message)) return false
+			// outside a request, like a script, or as `generateStaticParams` lists the pages to
+			// build: nobody's asking
+			if (
+				e instanceof Error &&
+				/outside a request scope|runs at build time without an HTTP request/.test(e.message)
+			)
+				return false
 			throw e
 		}
 	}

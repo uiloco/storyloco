@@ -263,6 +263,81 @@ describe("proxy", () => {
 			expect(asked).toHaveLength(0)
 		})
 
+		describe("on Vercel, which answers a prerendered page by what the request arrives with", () => {
+			/** The site: its draft route hands Next's cookie over, and anything else is a page */
+			const site = (url: URL) =>
+				url.pathname === "/api/storyloco/draft"
+					? handed()
+					: new Response("the draft", {
+							status: 200,
+							headers: { "content-type": "text/html", "content-encoding": "gzip" },
+						})
+
+			test("the page is asked for again, as a request that carries draft mode", async () => {
+				process.env.VERCEL = "1"
+				route = site
+				const response = await storyloco()(page(`/about?${signed()}`))
+				// the page's own answer, not one passed on for the host to find in its cache
+				expect(passed(response)).toBe(false)
+				expect(await response.text()).toBe("the draft")
+				// read out of the encoding it came in
+				expect(response.headers.has("content-encoding")).toBe(false)
+				const [, made] = asked
+				expect(asked).toHaveLength(2)
+				expect(made.url.pathname).toBe("/about")
+				expect(made.url.searchParams.has("_storyblok_tk[token]")).toBe(true)
+				expect(made.headers.get("cookie")).toContain("__prerender_bypass=the-id")
+				expect(made.headers.get("cookie")).toContain("storyblok_preview=123")
+				// the browser keeps the preview's cookie as before, and none of Next's
+				expect(set_cookies(response)).toContain("storyblok_preview=123")
+				expect(set_cookies(response)).not.toContain("__prerender_bypass")
+			})
+
+			test("the request it makes is never made again, and one arriving with draft mode isn't made at all", async () => {
+				process.env.VERCEL = "1"
+				route = site
+				const proxy = storyloco()
+				const marked = await proxy(
+					page(`/about?${signed()}`, { headers: { "x-storyloco-again": "1" } })
+				)
+				expect(passed(marked)).toBe(true)
+				expect(asked.map(({ url }) => url.pathname)).toEqual(["/api/storyloco/draft"])
+				const carrying = await proxy(page(`/about?${signed()}`, { cookies: DRAFT }))
+				expect(passed(carrying)).toBe(true)
+				expect(asked).toHaveLength(1)
+			})
+
+			test("a cookie the page's own answer sets isn't set twice", async () => {
+				process.env.VERCEL = "1"
+				route = (url) => {
+					if (url.pathname === "/api/storyloco/draft") return handed()
+					return new Response("the draft", {
+						headers: { "set-cookie": "storyblok_preview=123; Path=/; Secure; Partitioned" },
+					})
+				}
+				const response = await storyloco()(page(`/about?${signed()}`))
+				expect(response.headers.getSetCookie()).toHaveLength(1)
+			})
+
+			test("a site that can't be reached is handed the cookie, as anywhere else", async () => {
+				process.env.VERCEL = "1"
+				route = (url) => {
+					if (url.pathname === "/api/storyloco/draft") return handed()
+					throw new Error("unreachable")
+				}
+				const response = await storyloco()(page(`/about?${signed()}`))
+				expect(passed(response)).toBe(true)
+				expect(forwarded(response)).toContain("__prerender_bypass=the-id")
+			})
+
+			test("a visitor's page isn't asked for twice", async () => {
+				process.env.VERCEL = "1"
+				route = site
+				expect(passed(await storyloco()(page("/about")))).toBe(true)
+				expect(asked).toHaveLength(0)
+			})
+		})
+
 		test("a visitor's request is never handed draft mode, nor asked about", async () => {
 			route = handed
 			const proxy = storyloco()
