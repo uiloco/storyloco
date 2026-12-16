@@ -64,12 +64,20 @@ export function EditorShell({
 		wiring.current = { goto, refresh }
 	})
 
+	// the address the page was last known by: `route` changing without it is no navigation
+	const address = useRef<string | null>(null)
+
 	useEffect(() => {
 		set_kit({
 			goto: (url, options) => wiring.current.goto(url, options),
 			refresh: () => wiring.current.refresh(),
 			// both routers a React site is likely to have follow the browser's own history
-			replace_state: (url, state) => history.replaceState(state ?? history.state, "", url),
+			replace_state: (url, state) => {
+				history.replaceState(state ?? history.state, "", url)
+				// the editor's own change to the address, like a comment's link taken out of it, leaves
+				// the page where it is: a router that follows the history would otherwise report one
+				address.current = location.pathname + location.search
+			},
 			page: () => ({ url: new URL(location.href), state: history.state }),
 		})
 		refreshes_with(() => wiring.current.refresh())
@@ -89,10 +97,12 @@ export function EditorShell({
 		}
 	}, [known])
 
-	const first = useRef(true)
+	// by the browser's own address, as `route` also changes when a router only catches up with it:
+	// its query arriving after the first draw, or the editor's own `replace_state`
 	useEffect(() => {
-		if (first.current) first.current = false
-		else navigated()
+		const was = address.current
+		address.current = location.pathname + location.search
+		if (was !== null && was !== address.current) navigated()
 	}, [route])
 
 	// for the site's CSS, as `useEditing` is for its effects: what an animation would reveal rests

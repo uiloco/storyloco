@@ -4,6 +4,7 @@ import { aliases, find_entry, has_src } from "./entry.js"
 import { format_code } from "./format.js"
 import { generate_types, type Kit } from "./generate.js"
 import type { Component } from "./local.js"
+import { HOSTS } from "./scope.js"
 
 /*
  * The generated types, written without a bundler: what `storyloco schema generate` runs, for a
@@ -21,6 +22,8 @@ export interface GenerateOptions {
 	/** The entry the site's kit is imported from; by what the project depends on when left out */
 	kit?: Kit
 	space?: string
+	/** The space's Storyblok region; `STORYBLOK_REGION`, or `eu` */
+	region?: string
 	env?: NodeJS.ProcessEnv
 }
 
@@ -51,7 +54,7 @@ async function remote(space: string | undefined, token: string | undefined, regi
 		throw new Error(
 			"Set STORYBLOK_PERSONAL_ACCESS_TOKEN and STORYBLOK_SPACE_ID to read the space's components, or define the schema in code at schema.ts."
 		)
-	const host = region && region !== "eu" ? `mapi-${region}.storyblok.com` : "mapi.storyblok.com"
+	const host = (region && HOSTS[region]) || HOSTS.eu
 	const response = await fetch(`https://${host}/v1/spaces/${space}/components`, {
 		headers: { Authorization: token },
 	})
@@ -96,7 +99,7 @@ export async function generate(options: GenerateOptions = {}) {
 		components = await remote(
 			options.space ?? env.STORYBLOK_SPACE_ID,
 			env.STORYBLOK_PERSONAL_ACCESS_TOKEN,
-			env.STORYBLOK_REGION
+			options.region ?? env.STORYBLOK_REGION
 		)
 	}
 

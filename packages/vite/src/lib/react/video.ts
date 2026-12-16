@@ -3,6 +3,8 @@
 import {
 	createElement,
 	useCallback,
+	useLayoutEffect,
+	useRef,
 	type ReactNode,
 	type Ref,
 	type VideoHTMLAttributes,
@@ -35,23 +37,44 @@ export function Video({ video, ref, ...given }: Props): ReactNode {
 	const autoplay = !!parts?.autoplay
 	const muted = given.muted ?? parts?.muted
 
+	// as it is at this render, for when the stream starts: turning the sound on is no reason to
+	// stop the video and start its stream again
+	const silent = useRef(muted)
+	silent.current = muted
+	const element = useRef<HTMLVideoElement | null>(null)
+
 	const attach = useCallback(
-		(element: HTMLVideoElement | null) => {
-			if (!element || !url) return
+		(node: HTMLVideoElement | null) => {
+			element.current = node
+			if (!node || !url) return
 			// React leaves `muted` out of the page it sends, and a browser only starts a silent video by itself
-			if (muted) element.muted = true
-			const stop = stream(element, url, { autoplay })
-			const forget =
-				typeof ref === "function" ? ref(element) : ref && ((ref.current = element), undefined)
+			if (silent.current) node.muted = true
+			const stop = stream(node, url, { autoplay })
 			return () => {
+				element.current = null
 				stop()
-				if (typeof forget === "function") forget()
-				else if (typeof ref === "function") ref(null)
-				else if (ref) ref.current = null
 			}
 		},
-		[url, autoplay, muted, ref]
+		[url, autoplay]
 	)
+
+	// the site's own ref, apart from the stream's: one written in place is a new one at each render
+	const shown = !!parts
+	useLayoutEffect(() => {
+		const node = element.current
+		if (!ref || !node) return
+		if (typeof ref === "function") {
+			const forget = ref(node)
+			return () => {
+				if (typeof forget === "function") forget()
+				else ref(null)
+			}
+		}
+		ref.current = node
+		return () => {
+			ref.current = null
+		}
+	}, [ref, shown])
 
 	if (!parts) return null
 	return createElement("video", {

@@ -28,6 +28,7 @@ import {
 	PROBE,
 	dev,
 	kept,
+	origin_of,
 	setting,
 } from "./shared.js"
 
@@ -97,7 +98,8 @@ export function storyloco({
 	const ways = [entry].flat()
 	const params = ways.filter((way) => way.startsWith("?")).map((way) => way.slice(1).split("=")[0])
 	const paths = ways.filter((way) => !way.startsWith("?")).map(trim)
-	const site_token = async () => env_token()
+	// the token given here, as the site's client has it, finds the space where the environment has neither
+	const site_token = async () => (typeof given_token === "string" && given_token) || env_token()
 	const datasource = redirects === true ? "redirects" : redirects
 	/** A datasource's rules, per token: a site serving several spaces has each one's own */
 	const lists = new Map<string, ReturnType<typeof kept_rules>>()
@@ -118,10 +120,14 @@ export function storyloco({
 		const url = request.nextUrl
 		const path = url.pathname
 		const query = url.searchParams
+		// the address as the visitor's browser has it: a server Next runs itself gives the request its
+		// own host, `localhost`, which is nobody's staging and no redirect's host
+		const seen = new URL(path + url.search, origin_of(request.headers, url.href))
 		const carry_on = async () => (await site_proxy?.(request)) ?? NextResponse.next()
 
-		// this proxy's own look at whether the site has a page
-		if (request.headers.has(PROBE)) return NextResponse.next()
+		// this proxy's own look at whether the site has a page. Anyone can send the header, so the
+		// site's own proxy still has its say: it may be what keeps a page to those signed in
+		if (request.headers.has(PROBE)) return carry_on()
 
 		// the editor's routes, at the site's route for them
 		if (path.startsWith(`${PREFIX}/`)) {
@@ -137,7 +143,7 @@ export function storyloco({
 		if (datasource && (request.method === "GET" || request.method === "HEAD")) {
 			const token = await token_of()
 			const rules = token ? await rules_for(token)?.() : undefined
-			const target = rules && resolve_in(rules, url)
+			const target = rules && resolve_in(rules, seen)
 			if (target) return NextResponse.redirect(new URL(target, url), 308)
 		}
 
@@ -148,7 +154,7 @@ export function storyloco({
 			!request.headers.has("next-router-prefetch") &&
 			!!request.headers.get("accept")?.includes("text/html")
 
-		const secure = (options: Parameters<typeof kept>[0]) => kept(options, url)
+		const secure = (options: Parameters<typeof kept>[0]) => kept(options, seen)
 		const signin = (back: string) => `${PREFIX}/signin?return=${encodeURIComponent(back)}`
 		const leave = (to: string, status = 303) => {
 			const response = NextResponse.redirect(new URL(to, url), status)
@@ -220,7 +226,7 @@ export function storyloco({
 			query,
 			kept: kept_preview,
 			token: token_of,
-			staging: () => staging_of(url, setting),
+			staging: () => staging_of(seen, setting),
 		})
 		if (renewed) note(PREVIEW_COOKIE, renewed, PREVIEW_COOKIE_OPTIONS)
 		else if (dropped) note(PREVIEW_COOKIE, "", { ...PREVIEW_COOKIE_OPTIONS, maxAge: 0 })
@@ -238,19 +244,23 @@ export function storyloco({
 		const passed = page && !live && !editor && !guest ? share_token(query.get(SHARE)) : null
 		if (passed && space) {
 			const { broker } = wiring({ moxy })
-			const reply = await handle_for(broker, "open", passed, url.origin)
+			const reply = await handle_for(broker, "open", passed, seen.origin)
 			if (reply) {
 				note(guest_cookie_for(space), reply.handle, {
 					...session_cookie,
 					maxAge: 60 * 60 * 24 * 30,
 				})
 				guest = true
+				// let in just now, whatever was said of this browser before: a no from the last minute,
+				// to a share since ended say, isn't one to this
+				if (request.cookies.get(DRAFT)?.value === "0")
+					note(DRAFT, "", { ...DRAFT_COOKIE, maxAge: 0 })
 			}
 		}
 
 		// staging is anyone's to switch between drafts and what's live, which its badge does; in
 		// development the badge is there without asking, and drafts are what's shown
-		const staged = !dev() && (await staging_of(url, setting))
+		const staged = !dev() && (await staging_of(seen, setting))
 		const owed = editor || guest || !!preview || staged || dev_published
 
 		/** The response, with the cookies noted above: the site's own proxy's may be any `Response` */
@@ -258,18 +268,39 @@ export function storyloco({
 			if (!set.length) return response
 			const written = NextResponse.next()
 			for (const [name, value, options] of set) written.cookies.set(name, value, options)
-			for (const cookie of written.headers.getSetCookie())
-				response.headers.append("set-cookie", cookie)
-			return response
+			const cookies = written.headers.getSetCookie()
+			try {
+				for (const cookie of cookies) response.headers.append("set-cookie", cookie)
+				return response
+			} catch {
+				// its headers are closed, as `Response.redirect()`'s are: the same answer, with them open
+				const headers = new Headers(response.headers)
+				for (const cookie of cookies) headers.append("set-cookie", cookie)
+				return new Response(response.body, {
+					status: response.status,
+					statusText: response.statusText,
+					headers,
+				})
+			}
 		}
 		/** On to the page, which sees the cookies as they now are */
 		const on = async () => {
-			const mine = await site_proxy?.(request)
-			if (mine) return answer(mine)
 			const headers = new Headers(request.headers)
 			headers.delete(LIVE_HEADER)
 			if (live) headers.set(LIVE_HEADER, "1")
-			return answer(NextResponse.next({ request: { headers } }))
+			const through = NextResponse.next({ request: { headers } })
+			const mine = await site_proxy?.(request)
+			if (!mine) return answer(through)
+			// the site's own answer that goes on to a page, a `NextResponse.next()` or a rewrite, and
+			// says nothing of the request's headers itself: the page is still told what this one has to
+			// tell it, the live page beside the draft and the cookies as they now are
+			const onward =
+				mine.headers.has("x-middleware-next") || mine.headers.has("x-middleware-rewrite")
+			if (onward && !mine.headers.has("x-middleware-override-headers"))
+				for (const [name, value] of through.headers)
+					if (name === "x-middleware-override-headers" || name.startsWith("x-middleware-request-"))
+						mine.headers.set(name, value)
+			return answer(mine)
 		}
 
 		// --- draft mode, which is what has Next render the page for whoever's asking

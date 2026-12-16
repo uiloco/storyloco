@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { createHash } from "node:crypto"
-import { NextRequest } from "next/server"
+import { NextRequest, NextResponse } from "next/server"
 import { storyloco } from "./proxy.js"
 import { kept, origin_of, serialize } from "./shared.js"
 
@@ -162,6 +162,13 @@ describe("proxy", () => {
 		expect(set_cookies(response)).toBe("")
 	})
 
+	test("a site's own proxy that goes on to the page doesn't keep from it what this one tells it", async () => {
+		const mine = storyloco({ next: () => NextResponse.next() })
+		const response = await mine(page("/?_storyloco_live=1", { cookies: { ...EDITOR, ...DRAFT } }))
+		expect(passed(response)).toBe(true)
+		expect(response.headers.get("x-middleware-request-x-storyloco-live")).toBe("1")
+	})
+
 	test("a ?param way in signs in to edit that page", async () => {
 		const edit = storyloco({ entry: "?edit" })
 		const visitor = await edit(page("/about?edit&x=1"))
@@ -181,6 +188,19 @@ describe("proxy", () => {
 		})
 		expect((await mine(page("/old"))).headers.get("location")).toBe(`${SITE}/new`)
 		expect(passed(await mine(page("/about")))).toBe(true)
+		// the header this proxy asks itself with is anyone's to send: no way past the site's own
+		const probed = await mine(page("/old", { headers: { "x-storyloco-probe": "1" } }))
+		expect(probed.headers.get("location")).toBe(`${SITE}/new`)
+	})
+
+	test("a server Next runs itself is the site its visitors asked for, not localhost's staging", async () => {
+		delete process.env.STORYLOCO_STAGING
+		const asked = (host: string) =>
+			new NextRequest("http://localhost:3000/about", {
+				headers: { accept: "text/html", host, "x-forwarded-proto": "https" },
+			})
+		expect(passed(await proxy(asked("example.com")))).toBe(true)
+		expect((await proxy(asked("staging.example.com"))).status).toBe(307)
 	})
 
 	test("development shows drafts without draft mode, and its switch asks for what's live", async () => {

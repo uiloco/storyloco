@@ -80,6 +80,7 @@ export async function main(args: string[]) {
 				out: values.out,
 				kit: values.kit ? (values.kit === "react" ? "storyloco/react" : "storyloco") : undefined,
 				space: values.space,
+				region: values.region,
 				env,
 			})
 		const said = (result: Awaited<ReturnType<typeof run>>) =>
@@ -119,6 +120,8 @@ export async function main(args: string[]) {
 			for (const gone of watched.values()) gone.close()
 			watched = next
 		}
+		/** The files last read from, to go on watching when a run fails: a schema half typed, say */
+		let files = first.files
 		const changed = () => {
 			clearTimeout(pending)
 			pending = setTimeout(async () => {
@@ -126,15 +129,18 @@ export async function main(args: string[]) {
 					console.error(error instanceof Error ? error.message : String(error))
 					return null
 				})
-				if (!result) return
-				said(result)
-				// an editor that saves by renaming a new file over the old one leaves the watch on the old
+				if (result) {
+					said(result)
+					files = result.files
+				}
+				// an editor that saves by renaming a new file over the old one leaves the watch on the old,
+				// whether or not what it saved could be read: the save that mends it has to be heard too
 				for (const watcher of watched.values()) watcher.close()
 				watched = new Map()
-				follow(result.files)
+				follow(files)
 			}, 100)
 		}
-		follow(first.files)
+		follow(files)
 		console.log(`Regenerating as ${first.entry} changes.`)
 		return
 	}

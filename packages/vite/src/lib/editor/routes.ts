@@ -190,8 +190,16 @@ const b64url = (bytes: ArrayBuffer | Uint8Array) =>
 		.replace(/=+$/, "")
 
 /** Paths on this site only, so neither sign-in nor sign-out can send anyone elsewhere */
-export const local = (path: string | null | undefined) =>
-	path?.startsWith("/") && !path.startsWith("//") ? path : "/"
+export const local = (path: string | null | undefined) => {
+	if (!path?.startsWith("/")) return "/"
+	// as a browser reads it: `//host` leaves the site, and so do `/\host` and a tab between the two
+	try {
+		const url = new URL(path, "http://site.invalid")
+		return url.origin === "http://site.invalid" ? url.pathname + url.search + url.hash : "/"
+	} catch {
+		return "/"
+	}
+}
 
 export const cookie = { path: "/", httpOnly: true, secure: true, sameSite: "lax" } as const
 
