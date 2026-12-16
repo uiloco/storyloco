@@ -33,6 +33,7 @@
 		"packages/vite/dist-editor",
 		"packages/vite/src/lib/currency.ts",
 		"packages/vite/src/lib/stream.ts",
+		"packages/vite/src/lib/player.ts",
 		"packages/vite/src/lib/seo.ts",
 		"!packages/vite/dist/**/*.test.*",
 		"packages/input/types.ts",
@@ -48,6 +49,18 @@
 		".": {
 			"types": "./packages/vite/dist/storyblok.svelte.d.ts",
 			"import": "./packages/vite/dist/storyblok.svelte.js"
+		},
+		"./react": {
+			"types": "./packages/vite/dist/react/index.d.ts",
+			"import": "./packages/vite/dist/react/index.js"
+		},
+		"./next": {
+			"types": "./packages/vite/dist/next/index.d.ts",
+			"import": "./packages/vite/dist/next/index.js"
+		},
+		"./next/proxy": {
+			"types": "./packages/vite/dist/next/proxy.d.ts",
+			"import": "./packages/vite/dist/next/proxy.js"
 		},
 		"./mux": {
 			"types": "./packages/mux/types.ts",
@@ -106,6 +119,9 @@
 		"./editor/ops": {
 			"types": "./packages/vite/dist/editor/ops.d.ts",
 			"import": "./packages/vite/dist/editor/ops.js"
+		},
+		"./editor/app": {
+			"import": "./packages/vite/dist-editor/app.js"
 		},
 		"./time": {
 			"types": "./packages/time/types.ts",
@@ -166,10 +182,30 @@
 		"svelte": "^5.0.0",
 		"@sveltejs/kit": "^2.0.0 || ^3.0.0",
 		"storyblok-js-client": "^7.0.0",
-		"vite": "^6.1.0 || ^7.0.0 || ^8.0.0"
+		"vite": "^6.1.0 || ^7.0.0 || ^8.0.0",
+		"react": "^19.0.0",
+		"next": "^15.1.0 || ^16.0.0"
 	},
 	"peerDependenciesMeta": {
 		"@storyblok/svelte": {
+			"optional": true
+		},
+		"@storyblok/field-plugin": {
+			"optional": true
+		},
+		"svelte": {
+			"optional": true
+		},
+		"@sveltejs/kit": {
+			"optional": true
+		},
+		"vite": {
+			"optional": true
+		},
+		"react": {
+			"optional": true
+		},
+		"next": {
 			"optional": true
 		}
 	},

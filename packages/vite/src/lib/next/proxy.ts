@@ -1,0 +1,276 @@
+import { NextResponse, type NextRequest } from "next/server"
+import {
+	EDIT_ON,
+	PREFIX,
+	SHARE,
+	cookie as session_cookie,
+	cookie_for,
+	guest_cookie_for,
+	handle_for,
+	own_space,
+	share_token,
+	trim,
+	wiring,
+} from "../editor/routes.js"
+import { LIVE } from "../editor/version.js"
+import { EDITOR_COOKIE } from "../middleware.js"
+import { DEV_PUBLISHED, PREVIEW_COOKIE, PREVIEW_COOKIE_OPTIONS, previewed } from "../preview.js"
+import { env_token } from "../react/client.js"
+import { staging_of } from "../site.js"
+import {
+	BYPASS,
+	DRAFT,
+	DRAFT_COOKIE,
+	HANDLERS,
+	LIVE_HEADER,
+	MARK,
+	PROBE,
+	dev,
+	kept,
+	setting,
+} from "./shared.js"
+
+/*
+ * A Next site's pages are built ahead and shared, and Next only renders one for whoever's asking
+ * in draft mode. This is what says whose requests those are, before a page is reached: someone
+ * signed in to edit, a guest a draft is shared with, a preview the Visual Editor signed. It sends
+ * them through the site's storyloco route once, which turns draft mode on, and turns it off again
+ * when nobody's owed it. It's also where everything under `/__storyloco` finds that route
+ */
+
+export interface ProxyOptions {
+	/** Another moxy; `STORYLOCO_MOXY` does the same without code */
+	moxy?: string
+	/** The site's Storyblok space; `STORYBLOK_SPACE_ID`, or else the one its token reads from */
+	space?: string
+	/**
+	 * The token a preview is checked against: the site's own, `STORYBLOK_ACCESS_TOKEN`, by
+	 * default. A function, for a site serving several spaces
+	 */
+	token?: string | ((request: NextRequest) => string | undefined | Promise<string | undefined>)
+	/** Ways in to edit mode: a path, taken only where the site has no page of its own, or a `?param` on any page */
+	entry?: string | Array<string>
+	/** Where the site's storyloco route is: `app/api/storyloco/[...path]/route.ts` by default */
+	handlers?: string
+	/**
+	 * The site's own proxy, run for every request storyloco has nothing to say about: return a
+	 * response to answer with it, or nothing to carry on to the page
+	 */
+	next?: (
+		request: NextRequest
+	) => Response | undefined | void | Promise<Response | undefined | void>
+}
+
+const NOTICE = `<!doctype html><meta name="viewport" content="width=device-width"><title>Preview blocked</title><body style="font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:15vh auto;padding:0 1.5rem;color:#1b243f"><h1 style="font-size:1.375rem">This browser is blocking the preview</h1><p>The preview needs a cookie, and the browser won’t keep one for a site shown inside another. Allow cross-site cookies for this site, or open the preview in a tab of its own.</p><p><a href="" target="_blank" rel="noopener" style="color:inherit">Open in a new tab</a></p></body>`
+
+/**
+ * storyloco's proxy for a Next site: `proxy.ts` beside `app`, or `middleware.ts` before Next 16.
+ *
+ * @example
+ * ```ts
+ * // proxy.ts
+ * import { storyloco } from "storyloco/next/proxy"
+ *
+ * export const proxy = storyloco()
+ *
+ * export const config = {
+ * 	matcher: ["/((?!api|_next/static|_next/image|favicon.ico|sitemap.xml|robots.txt).*)"],
+ * }
+ * ```
+ */
+export function storyloco({
+	moxy,
+	space: configured,
+	token: given_token,
+	entry = ["/admin", "/a"],
+	handlers = HANDLERS,
+	next: site_proxy,
+}: ProxyOptions = {}) {
+	const ways = [entry].flat()
+	const params = ways.filter((way) => way.startsWith("?")).map((way) => way.slice(1).split("=")[0])
+	const paths = ways.filter((way) => !way.startsWith("?")).map(trim)
+	const site_token = async () => env_token()
+	const space_of = () => own_space({ setting, site_token }, configured).catch(() => null)
+
+	return async function proxy(request: NextRequest): Promise<Response> {
+		const url = request.nextUrl
+		const path = url.pathname
+		const query = url.searchParams
+		const carry_on = async () => (await site_proxy?.(request)) ?? NextResponse.next()
+
+		// this proxy's own look at whether the site has a page
+		if (request.headers.has(PROBE)) return NextResponse.next()
+
+		// the editor's routes, at the site's route for them
+		if (path.startsWith(`${PREFIX}/`)) {
+			const to = url.clone()
+			to.pathname = handlers + path.slice(PREFIX.length)
+			return NextResponse.rewrite(to)
+		}
+
+		// a page, asked for as one: not its data as a link is followed, nor a file, nor a form's post
+		const page =
+			request.method === "GET" &&
+			!request.headers.has("rsc") &&
+			!request.headers.has("next-router-prefetch") &&
+			!!request.headers.get("accept")?.includes("text/html")
+
+		const secure = (options: Parameters<typeof kept>[0]) => kept(options, url)
+		const signin = (back: string) => `${PREFIX}/signin?return=${encodeURIComponent(back)}`
+		const leave = (to: string, status = 303) => {
+			const response = NextResponse.redirect(new URL(to, url), status)
+			response.headers.set("cache-control", "no-store")
+			return response
+		}
+
+		// --- who's asking, by what they carry: the page, in draft mode, checks it
+
+		const carried = request.cookies.getAll().some((cookie) => EDITOR_COOKIE.test(cookie.name))
+		// one cookie per space, so only then is the space worth finding
+		const space = carried || query.has(SHARE) ? await space_of() : null
+		let editor = carried && !!request.cookies.get(cookie_for(space))?.value
+		let guest = carried && !!request.cookies.get(guest_cookie_for(space))?.value
+		// the live page beside the draft is a visitor's, whoever's asking
+		const live = query.has(LIVE)
+		if (live) editor = guest = false
+
+		// --- ways in
+
+		// a `?param` way in, on any page, signs in to edit that page
+		const param = params.find((name) => query.has(name))
+		if (param && page) {
+			const back = url.clone()
+			back.searchParams.delete(param)
+			const to = back.pathname + back.search
+			const response = leave(editor ? to : signin(to))
+			response.cookies.set(
+				EDIT_ON,
+				"1",
+				secure({ ...session_cookie, httpOnly: false, maxAge: 600 })
+			)
+			return response
+		}
+
+		// a path way in, where the site has no page of its own, is the home page in edit mode, signed in first
+		if (page && paths.includes(trim(path))) {
+			const there = await fetch(url, {
+				method: "HEAD",
+				headers: { [PROBE]: "1" },
+				redirect: "manual",
+			}).catch(() => null)
+			if (there?.status === 404) {
+				const response = leave(editor ? "/" : signin("/"))
+				response.cookies.set(
+					EDIT_ON,
+					"1",
+					secure({ ...session_cookie, httpOnly: false, maxAge: 600 })
+				)
+				return response
+			}
+		}
+
+		// --- what the request is owed, and the cookies that say so from here on
+
+		/** Cookies to set, on the response and on the request the page sees, so both agree at once */
+		const set: Array<
+			[name: string, value: string, options: Parameters<typeof kept>[0] & { maxAge?: number }]
+		> = []
+		const note = (name: string, value: string, options: (typeof set)[number][2]) => {
+			set.push([name, value, secure(options)])
+			if (value) request.cookies.set(name, value)
+			else request.cookies.delete(name)
+		}
+
+		// a preview the Visual Editor signed, or one staging started: checked here, where the address is
+		const kept_preview = request.cookies.get(PREVIEW_COOKIE)?.value
+		const { preview, renewed, dropped, off } = await previewed({
+			query,
+			kept: kept_preview,
+			token: () =>
+				typeof given_token === "function" ? given_token(request) : (given_token ?? env_token()),
+			staging: () => staging_of(url, setting),
+		})
+		if (renewed) note(PREVIEW_COOKIE, renewed, PREVIEW_COOKIE_OPTIONS)
+		else if (dropped) note(PREVIEW_COOKIE, "", { ...PREVIEW_COOKIE_OPTIONS, maxAge: 0 })
+
+		// development shows drafts, until the edit bar's switch asks for what's live
+		let dev_published = false
+		if (dev()) {
+			if (off) note(DEV_PUBLISHED, "1", { path: "/", httpOnly: true, sameSite: "lax" })
+			else if (query.has("_storyblok") && request.cookies.has(DEV_PUBLISHED))
+				note(DEV_PUBLISHED, "", { path: "/", maxAge: 0 })
+			dev_published = request.cookies.has(DEV_PUBLISHED)
+		}
+
+		// a page's address passed on from a shared link: its token lets this person in as the link would
+		const passed = page && !live && !editor && !guest ? share_token(query.get(SHARE)) : null
+		if (passed && space) {
+			const { broker } = wiring({ moxy })
+			const reply = await handle_for(broker, "open", passed, url.origin)
+			if (reply) {
+				note(guest_cookie_for(space), reply.handle, {
+					...session_cookie,
+					maxAge: 60 * 60 * 24 * 30,
+				})
+				guest = true
+			}
+		}
+
+		// staging is anyone's to switch between drafts and what's live, which its badge does; in
+		// development the badge is there without asking, and drafts are what's shown
+		const staged = !dev() && (await staging_of(url, setting))
+		const owed = editor || guest || !!preview || staged || dev_published
+
+		/** The response, with the cookies noted above: the site's own proxy's may be any `Response` */
+		const answer = (response: Response) => {
+			if (!set.length) return response
+			const written = NextResponse.next()
+			for (const [name, value, options] of set) written.cookies.set(name, value, options)
+			for (const cookie of written.headers.getSetCookie())
+				response.headers.append("set-cookie", cookie)
+			return response
+		}
+		/** On to the page, which sees the cookies as they now are */
+		const on = async () => {
+			const mine = await site_proxy?.(request)
+			if (mine) return answer(mine)
+			const headers = new Headers(request.headers)
+			headers.delete(LIVE_HEADER)
+			if (live) headers.set(LIVE_HEADER, "1")
+			return answer(NextResponse.next({ request: { headers } }))
+		}
+
+		// --- draft mode, which is what has Next render the page for whoever's asking
+
+		const has_draft = request.cookies.has(BYPASS)
+		const noted = request.cookies.get(DRAFT)?.value
+		const back_from_asking = query.has(MARK)
+
+		if (page && owed && !has_draft) {
+			if (back_from_asking) {
+				// let in, and back without the cookie that says so: this browser won't keep one here.
+				// Development shows drafts regardless; a preview anywhere else would be the live site's
+				if (preview === "signed" && !dev())
+					return new Response(NOTICE, {
+						status: 200,
+						headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
+					})
+			} else if (noted !== "0") {
+				return answer(leave(`${PREFIX}/draft?to=${encodeURIComponent(path + url.search)}`, 307))
+			}
+		}
+
+		// nobody's page any more: signed out elsewhere, or a preview that ran out. Only draft mode
+		// storyloco turned on, as a site may have its own
+		if (page && !owed && has_draft && noted === "1") {
+			note(BYPASS, "", { ...DRAFT_COOKIE, maxAge: 0 })
+			note(DRAFT, "", { ...DRAFT_COOKIE, maxAge: 0 })
+			return answer(leave(path + url.search, 307))
+		}
+
+		if (!set.length && !live && !request.headers.has(LIVE_HEADER)) return carry_on()
+		return on()
+	}
+}
+
+export default storyloco

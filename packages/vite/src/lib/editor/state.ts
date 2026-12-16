@@ -22,7 +22,7 @@ export type SharedWith = {
 }
 
 /** What the `editor` hook writes into previews and signed-in pages */
-type Injected = {
+export type Injected = {
 	user: EditorUser | null
 	space: string | null
 	draft: boolean
@@ -262,6 +262,17 @@ function read_injected() {
 		if (S.injected.edit) set_editing(true)
 		changed()
 	})
+}
+
+/**
+ * What the server knows of who's asking, for a page that's handed it rather than finding it in the
+ * hook's script tag: React's, whose server component passes it to `EditBar` as it renders
+ */
+export function inject(value: Injected) {
+	S.read = true
+	S.injected = value
+	if (value.edit) set_editing(true)
+	else changed()
 }
 
 /** Set by the multiplayer connection, loaded only for editors */

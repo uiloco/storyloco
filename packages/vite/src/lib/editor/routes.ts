@@ -190,7 +190,7 @@ const b64url = (bytes: ArrayBuffer | Uint8Array) =>
 		.replace(/=+$/, "")
 
 /** Paths on this site only, so neither sign-in nor sign-out can send anyone elsewhere */
-const local = (path: string | null | undefined) =>
+export const local = (path: string | null | undefined) =>
 	path?.startsWith("/") && !path.startsWith("//") ? path : "/"
 
 export const cookie = { path: "/", httpOnly: true, secure: true, sameSite: "lax" } as const
