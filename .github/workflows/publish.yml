@@ -24,7 +24,7 @@ jobs:
       - name: Install Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: 1.4.5
 
       # trusted publishing needs npm 11.5.1 or later, which Node 24 brings
       - name: Install Node
