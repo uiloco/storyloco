@@ -25,6 +25,7 @@ export {
 	MISSING,
 	PURGE_PATH,
 	SHARED,
+	shared,
 	TAG,
 	cache,
 	choice,

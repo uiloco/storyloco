@@ -1,5 +1,6 @@
 import type { RequestEvent } from "@sveltejs/kit"
 import type { Handle } from "./kit.js"
+import { milliseconds, type Duration } from "./duration.js"
 import { editor_version } from "./editor/version.js"
 import { UNCACHED, type Choice } from "./middleware.js"
 import { setting } from "./settings.js"
@@ -11,6 +12,11 @@ import { PURGE_PATH, TAG, purge_with, purges_with, type PurgeOptions } from "./p
  * every time. A publish purges it sooner, where there's a webhook or the publish is storyloco's.
  */
 export const SHARED = "max-age=0, s-maxage=3600, stale-while-revalidate=86400"
+
+/** `SHARED`, with the CDN keeping the response for `keep` in place of the hour */
+export function shared(keep: Duration) {
+	return SHARED.replace("3600", String(Math.round(milliseconds(keep) / 1000)))
+}
 
 /**
  * What a page that isn't there is sent with: long enough to take a crawler's run at it, short
@@ -179,7 +185,17 @@ function watch(event: RequestEvent) {
 }
 
 export type CacheOptions = {
-	/** The `Cache-Control` a shared response gets; `SHARED` by default */
+	/**
+	 * How long a CDN keeps a shared response before it's rendered again: `"6 hours"`, `"1 day"`,
+	 * `"weekly"`, or milliseconds as a number. An hour by default. Each time one runs out, the page
+	 * is rendered again the next time it's asked for, and what it reads is asked of Storyblok again,
+	 * which the space's API requests pay for. A publish purges the lot sooner, where there's a
+	 * webhook or the publish is storyloco's, so the only thing kept this long is what a publish
+	 * doesn't change: something a page reads from elsewhere, or works out from the date. A page that
+	 * can't wait gives itself a `cache-control` of its own, with `setHeaders`.
+	 */
+	keep?: Duration
+	/** The whole `Cache-Control` a shared response gets, for more than `keep` says; `SHARED` by default */
 	policy?: string
 	/**
 	 * The site's own say, asked for every response that could be shared: false keeps it out.
@@ -302,7 +318,8 @@ export async function shareable(...input: Parameters<typeof verdict>) {
 }
 
 function create({
-	policy = SHARED,
+	keep,
+	policy = keep === undefined ? SHARED : shared(keep),
 	when,
 	queries,
 	not_found,
