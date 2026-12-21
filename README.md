@@ -844,7 +844,9 @@ export const get_form = query(schema, async id => {
 ```ts
 storyloco({
 	cache: {
-		// kept an hour, then served stale for up to a day while a fresh copy renders (the default)
+		// how long the CDN keeps a page before it's rendered again; an hour by default
+		keep: '1 day',
+		// or the whole Cache-Control, which wins over `keep`; this is the default
 		policy: 'max-age=0, s-maxage=3600, stale-while-revalidate=86400',
 		// remote functions to share that read something other than content, like a form's fields
 		queries: ['get_form'],
@@ -855,6 +857,16 @@ storyloco({
 	}
 })
 ```
+
+**How long to keep a page.** Each time a kept page runs out, the next request renders it again,
+and everything it reads is asked of Storyblok again. On a plan that counts API requests that adds
+up: sixty pages kept an hour, each asked for every hour, are some 1,400 renders a day. A publish
+purges the cache anyway, so `keep: '1 day'` or `'weekly'` costs an editor nothing and saves most
+of those. What it does cost is anything a publish doesn't change: a page that lists events from
+another service, or hides what's past by today's date, shows what it showed when it was rendered
+for as long as it's kept. Give such a page its own `cache-control` with `setHeaders`, which the
+hook leaves alone, or keep the site for less. `keep` is typed as `refresh_every` is: `'6 hours'`,
+`'1 day'`, `'weekly'`, or milliseconds as a number.
 
 ### Use with React and Next.js
 
@@ -970,8 +982,8 @@ published where there's no request to ask who's looking, as a site is built:
 export async function generateStaticParams() {
 	const links = await storyblok.links()
 	return links
-		.filter((link) => !link.is_folder)
-		.map((link) => ({ slug: link.slug === 'home' ? [] : link.slug.split('/') }))
+		.filter(link => !link.is_folder)
+		.map(link => ({ slug: link.slug === 'home' ? [] : link.slug.split('/') }))
 }
 ```
 

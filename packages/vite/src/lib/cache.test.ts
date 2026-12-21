@@ -464,6 +464,24 @@ describe("cache", () => {
 		).toBe(SHARED)
 	})
 
+	test("the site says how long a shared response is kept, and a whole policy of its own wins", async () => {
+		const kept = async (options: Parameters<typeof cache>[0]) =>
+			(await run(cache(options))).get("cache-control")
+		expect(await kept({ keep: "1 day" })).toBe(
+			"max-age=0, s-maxage=86400, stale-while-revalidate=86400"
+		)
+		expect(await kept({ keep: "weekly" })).toBe(
+			"max-age=0, s-maxage=604800, stale-while-revalidate=86400"
+		)
+		expect(await kept({ keep: 90_000 })).toBe(
+			"max-age=0, s-maxage=90, stale-while-revalidate=86400"
+		)
+		expect(await kept({ keep: "1 day", policy: "s-maxage=60" })).toBe("s-maxage=60")
+		// a page that isn't there is still gone in a minute
+		const missing = await run(cache({ keep: "1 day" }), visit(), () => html({ status: 404 }))
+		expect(missing.get("cache-control")).toBe(MISSING)
+	})
+
 	test("the site's own policy, tag, and say", async () => {
 		const headers = await run(cache({ policy: "s-maxage=60", tag: "site" }))
 		expect(headers.get("cache-control")).toBe("s-maxage=60")
