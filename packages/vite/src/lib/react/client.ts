@@ -1,6 +1,6 @@
 import Api, { type ISbConfig, type ISbStoryData } from "storyblok-js-client"
 import type { ComponentType } from "react"
-import { RECHECK } from "../core.js"
+import { rechecked } from "../recheck.js"
 import { env_token } from "../site.js"
 
 export { env_token }
@@ -140,8 +140,6 @@ export class StoryblokClient {
 	#token: string | undefined
 	#options: ISbConfig
 	#api: Api | undefined
-	/** When the cache version was last forgotten */
-	#checked = Date.now()
 
 	constructor({
 		token,
@@ -172,21 +170,27 @@ export class StoryblokClient {
 				"storyloco: no Storyblok token. Set STORYBLOK_ACCESS_TOKEN, or pass `token` to StoryblokClient"
 			)
 		const api = (this.#api ??= new Api({ ...this.#options, accessToken: token }))
-		// the SDK pins every read to the first cache version it saw, so a warm server never saw a
-		// publish. Forgotten here rather than by a publish webhook, which reaches only one server
-		if (Date.now() - this.#checked > RECHECK) {
-			this.#checked = Date.now()
-			api.clearCacheVersion()
-		}
 		return api
 	}
 
+	/**
+	 * A read at Storyblok's cache version. The SDK pins every read to the first version it saw,
+	 * so a warm server never saw a publish; it's forgotten every `RECHECK` rather than by a
+	 * publish webhook, which reaches only one server. One read learns the current one and the
+	 * rest of a render's wait for it, since a read sent without a version is one Storyblok counts.
+	 */
+	async #read<T>(run: (api: Api) => Promise<T>): Promise<T> {
+		const api = this.#client()
+		return this.#rechecked(api, () => run(api))
+	}
+	#rechecked = rechecked()
+
 	/** Fetch a single story or collection of stories */
-	get: Api["get"] = async (...args) => this.#client().get(...args)
+	get: Api["get"] = (...args) => this.#read((api) => api.get(...args))
 	/** Fetch all stories matching criteria (handles pagination automatically) */
-	getAll: Api["getAll"] = async (...args) => this.#client().getAll(...args)
+	getAll: Api["getAll"] = (...args) => this.#read((api) => api.getAll(...args))
 	/** Fetch a specific story by slug */
-	getStory: Api["getStory"] = async (...args) => this.#client().getStory(...args)
+	getStory: Api["getStory"] = (...args) => this.#read((api) => api.getStory(...args))
 	/** Make a POST request to the Storyblok API */
 	post: Api["post"] = async (...args) => this.#client().post(...args)
 	/** Make a PUT request to the Storyblok API */
