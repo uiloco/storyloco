@@ -6,8 +6,9 @@
  * A CDN answers a cached page before any of the site's own code runs, and doesn't vary it on
  * cookies, so an editor would be handed the page visitors see. Middleware runs first, and moving
  * the request onto `?_storyloco=1` puts it on a key nothing is ever cached under, and a Storyblok
- * preview onto `?_storyblok=1`. Nothing here imports anything, so it bundles into middleware as
- * it is.
+ * preview onto `?_storyblok=1`. It also takes tracking parameters (`?gclid=…`, `?utm_source=…`)
+ * off, so a click on an ad or a campaign link is answered with the copy everyone shares, not
+ * rendered afresh. Nothing here imports anything, so it bundles into middleware as it is.
  *
  * @example
  * ```ts
@@ -144,9 +145,73 @@ const from_preview = (request: Request) => {
 }
 
 /**
+ * Parameters ad platforms, email tools and analytics put on a link to say who clicked it, by
+ * name or by the start of one (`utm_`): Google's, Meta's, Microsoft's, LinkedIn's, TikTok's, X's,
+ * HubSpot's, Mailchimp's and Marketo's. No page is rendered any differently for them, yet each
+ * click's own value is a cache key nothing was ever cached under, so the page is rendered again
+ * for it.
+ */
+export const TRACKING: Array<string | RegExp> = [
+	/^utm_/,
+	"gclid",
+	"gclsrc",
+	"gbraid",
+	"wbraid",
+	/^gad_/,
+	"dclid",
+	"srsltid",
+	"_gl",
+	"_ga",
+	"fbclid",
+	"igshid",
+	"msclkid",
+	"li_fat_id",
+	"ttclid",
+	"twclid",
+	"yclid",
+	"_hsenc",
+	"_hsmi",
+	/^__hs/,
+	"hsCtaTracking",
+	/^hsa_/,
+	"mc_cid",
+	"mc_eid",
+	"mkt_tok",
+]
+
+/**
+ * The URL without any of `names`' parameters, or null when it has none of them. A read only, as
+ * `own_key` is. The browser's own address keeps them, so analytics on the page reads them as ever;
+ * it's the site's server that no longer sees them.
+ */
+export function untracked(
+	request: Request,
+	names: Array<string | RegExp> = TRACKING,
+	from?: URL
+): URL | null {
+	if (request.method !== "GET" && request.method !== "HEAD") return null
+	const url = new URL(from ?? request.url)
+	const found = [...new Set(url.searchParams.keys())].filter((key) =>
+		names.some((name) => (typeof name === "string" ? name === key : name.test(key)))
+	)
+	for (const key of found) url.searchParams.delete(key)
+	return found.length ? url : null
+}
+
+/** What a middleware does beyond its keys */
+export type Options = {
+	/**
+	 * Parameters taken off a request before the CDN looks it up, so every ad click and campaign
+	 * link is answered with the copy everyone shares: `TRACKING` unless said, or `false` to leave
+	 * every address as it came, for a site whose server reads them.
+	 */
+	tracking?: Array<string | RegExp> | false
+}
+
+/**
  * A whole middleware: the first of `keys` whose cookie a request carries moves it onto its
- * parameter, and every other request passes through. It answers the way Vercel's `rewrite` and
- * `next` do, without needing them.
+ * parameter, tracking parameters come off, and every other request passes through. It answers
+ * the way Vercel's `rewrite` and `next` do, without needing them.
  *
  * @example
  * ```ts
@@ -154,9 +219,15 @@ const from_preview = (request: Request) => {
  * export default middleware([
  * 	{ cookies: [/^session$/, EDITOR_COOKIE], param: "_signed_in" },
  * ])
+ *
+ * // the site's own campaign parameter as well
+ * export default middleware(undefined, { tracking: [...TRACKING, "campaign"] })
  * ```
  */
-export function middleware(keys: Array<Key> = [PREVIEW, EDITORS]) {
+export function middleware(
+	keys: Array<Key> = [PREVIEW, EDITORS],
+	{ tracking = TRACKING }: Options = {}
+) {
 	return (request: Request) => {
 		const key = keys.find((key) => carried(request, key))
 		let url = key && own_key(request, key)
@@ -164,6 +235,7 @@ export function middleware(keys: Array<Key> = [PREVIEW, EDITORS]) {
 			url = new URL(request.url)
 			url.searchParams.set(UNCACHED, "1")
 		}
+		if (tracking) url = untracked(request, tracking, url ?? undefined) ?? url
 		return new Response(null, {
 			headers: url ? { "x-middleware-rewrite": String(url) } : { "x-middleware-next": "1" },
 		})

@@ -1,5 +1,14 @@
 import { describe, expect, test } from "bun:test"
-import handle, { EDITORS, PREVIEW, chosen, editing, middleware, own_key } from "./middleware.js"
+import handle, {
+	EDITORS,
+	PREVIEW,
+	TRACKING,
+	chosen,
+	editing,
+	middleware,
+	own_key,
+	untracked,
+} from "./middleware.js"
 
 const request = (cookie?: string, url = "https://example.com/about") =>
 	new Request(url, { headers: cookie ? { cookie } : {} })
@@ -159,5 +168,70 @@ describe("a remote function asked from a preview's page", () => {
 
 	test("a cookie's key still comes first", () => {
 		expect(run("?_storyblok=456", "storyblok_preview=1")).toBe(`${QUERY}&_storyblok=1`)
+	})
+})
+
+describe("tracking parameters", () => {
+	const to = (response: Response) => response.headers.get("x-middleware-rewrite")
+	const passed = (response: Response) => response.headers.get("x-middleware-next") === "1"
+
+	test("an ad click or campaign link moves onto the copy everyone shares", () => {
+		expect(to(handle(request(undefined, "https://example.com/about?gclid=abc")))).toBe(
+			"https://example.com/about"
+		)
+		expect(
+			to(handle(request(undefined, "https://example.com/about?fbclid=a&utm_source=x&utm_medium=y")))
+		).toBe("https://example.com/about")
+		expect(
+			to(
+				handle(request(undefined, "https://example.com/?__hstc=1&_hsenc=2&gad_source=1&hsa_cam=3"))
+			)
+		).toBe("https://example.com/")
+	})
+
+	test("the address's own parameters stay, in their order", () => {
+		expect(
+			to(handle(request(undefined, "https://example.com/search?q=cable&gclid=abc&page=2")))
+		).toBe("https://example.com/search?q=cable&page=2")
+		expect(
+			to(
+				handle(
+					request(undefined, "https://example.com/a/__data.json?x-sveltekit-invalidated=01&gclid=a")
+				)
+			)
+		).toBe("https://example.com/a/__data.json?x-sveltekit-invalidated=01")
+	})
+
+	test("an address with none of them passes through", () => {
+		expect(passed(handle(request()))).toBe(true)
+		expect(
+			passed(handle(request(undefined, "https://example.com/search?q=utm_source&ref=gclid")))
+		).toBe(true)
+		// a name that only starts like one
+		expect(passed(handle(request(undefined, "https://example.com/?gclidx=1&utmost=2")))).toBe(true)
+	})
+
+	test("an editor keeps their own key, without them", () => {
+		expect(to(handle(request("sl_editor=x", "https://example.com/about?gclid=abc")))).toBe(
+			"https://example.com/about?_storyloco=1"
+		)
+		expect(
+			to(handle(request("sl_editor=x", "https://example.com/about?_storyloco=1&gclid=abc")))
+		).toBe("https://example.com/about?_storyloco=1")
+	})
+
+	test("only reads: a post keeps its address", () => {
+		const post = new Request("https://example.com/?/send&gclid=abc", { method: "POST" })
+		expect(passed(handle(post))).toBe(true)
+		expect(untracked(post)).toBeNull()
+	})
+
+	test("a site's own list, or none", () => {
+		const own = middleware(undefined, { tracking: [...TRACKING, "campaign"] })
+		expect(to(own(request(undefined, "https://example.com/?campaign=x&gclid=y&q=z")))).toBe(
+			"https://example.com/?q=z"
+		)
+		const off = middleware(undefined, { tracking: false })
+		expect(passed(off(request(undefined, "https://example.com/?gclid=y")))).toBe(true)
 	})
 })
