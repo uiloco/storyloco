@@ -727,6 +727,19 @@ own address doesn't carry the page's `?_storyblok…`, and a browser that blocks
 cookies keeps no preview cookie in the editor's frame, so the middleware reads the page's address
 from the header SvelteKit sends it in.
 
+The middleware also takes tracking parameters off a read before the CDN looks it up: `?gclid=…`,
+`?fbclid=…`, `?utm_source=…` and the rest of `TRACKING`. No page is rendered any differently for
+them, but each click's own value is an address nothing was cached under, so every ad click and
+campaign link was a fresh render, and a fresh read of every story on the page. The browser's
+address keeps them, so analytics on the page reads them as before; the site's server no longer
+sees them. A site whose server does read them passes its own list, or none:
+
+```ts
+import { TRACKING, middleware } from 'storyloco/middleware'
+
+export default middleware(undefined, { tracking: [...TRACKING, 'campaign'] }) // or `tracking: false`
+```
+
 The `editor` hook keeps an editor's responses out of caches and takes `_storyloco` back off
 `event.url`, and the `version` hook keeps a preview going on a cookie. For cookies of the site's own, like a shop's customers, export
 `middleware([{ cookies: [/^session$/, EDITOR_COOKIE], param: '_signed_in' }])` as the default
