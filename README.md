@@ -727,18 +727,37 @@ own address doesn't carry the page's `?_storyblok…`, and a browser that blocks
 cookies keeps no preview cookie in the editor's frame, so the middleware reads the page's address
 from the header SvelteKit sends it in.
 
-The middleware also takes tracking parameters off a read before the CDN looks it up: `?gclid=…`,
-`?fbclid=…`, `?utm_source=…` and the rest of `TRACKING`. No page is rendered any differently for
-them, but each click's own value is an address nothing was cached under, so every ad click and
-campaign link was a fresh render, and a fresh read of every story on the page. The browser's
-address keeps them, so analytics on the page reads them as before; the site's server no longer
-sees them. A site whose server does read them passes its own list, or none:
+A link from an ad or a campaign carries tracking parameters, `?gclid=…`, `?fbclid=…`,
+`?utm_source=…` and the rest of `TRACKING`. No page is rendered any differently for them, but each
+click's own value is an address nothing was cached under, so every one was a fresh render, and a
+fresh read of every story on the page. The middleware answers such a link with the copy everyone
+shares instead. The browser's address keeps the parameters, so analytics on the page reads them as
+before; the site's server no longer sees them.
+
+How it does that depends on the CDN, which `answer` says:
+
+- `'fetch'`, the default, is for a CDN that keeps a response under the address the visitor asked
+  for, whatever a rewrite says. Vercel's does, and its cache keys can't be changed. The middleware
+  asks for the page itself by its clean address, a request the CDN answers from its cache, and
+  hands that back. Only a response the `cache` hook shared is handed on: a page that's the
+  visitor's own, one with a policy of its own, a redirect or a failure is rendered for them as it
+  always was. An editor's or a preview's request is never asked for this way.
+- `'rewrite'` only moves the request onto the clean address, for a CDN that keys on where a
+  request was rewritten to. On Vercel it saves nothing.
 
 ```ts
 import { TRACKING, middleware } from 'storyloco/middleware'
 
-export default middleware(undefined, { tracking: [...TRACKING, 'campaign'] }) // or `tracking: false`
+// the site's own campaign parameter too; `tracking: false` leaves every address as it came
+export default middleware(undefined, { tracking: [...TRACKING, 'campaign'] })
 ```
+
+Vercel's CDN keeps a copy per region, and the middleware asks from the region the site's
+functions run in, so a page can be rendered once for visitors nearby and once more for links
+with tracking parameters. Vercel's ISR also ignores parameters a route doesn't list, but it
+keeps whatever a function answers, a draft or a response that sets a cookie included, and
+nothing in the response or the middleware can stop it. It isn't safe under an editor, so
+storyloco doesn't offer it.
 
 The `editor` hook keeps an editor's responses out of caches and takes `_storyloco` back off
 `event.url`, and the `version` hook keeps a preview going on a cookie. For cookies of the site's own, like a shop's customers, export

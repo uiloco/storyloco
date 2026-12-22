@@ -6,9 +6,9 @@
  * A CDN answers a cached page before any of the site's own code runs, and doesn't vary it on
  * cookies, so an editor would be handed the page visitors see. Middleware runs first, and moving
  * the request onto `?_storyloco=1` puts it on a key nothing is ever cached under, and a Storyblok
- * preview onto `?_storyblok=1`. It also takes tracking parameters (`?gclid=…`, `?utm_source=…`)
- * off, so a click on an ad or a campaign link is answered with the copy everyone shares, not
- * rendered afresh. Nothing here imports anything, so it bundles into middleware as it is.
+ * preview onto `?_storyblok=1`. A link with tracking parameters (`?gclid=…`, `?utm_source=…`) is
+ * answered with the copy everyone shares, not rendered afresh. Nothing here imports anything, so
+ * it bundles into middleware as it is.
  *
  * @example
  * ```ts
@@ -198,20 +198,85 @@ export function untracked(
 	return found.length ? url : null
 }
 
+/**
+ * Says what the `cache` hook decided for a response: `shared…` for one the CDN keeps. Kept in
+ * step with `EXPLAIN` in `cache.ts`, which this file can't import.
+ */
+const DECIDED = "x-storyloco-cache"
+
+/** On the middleware's own request for a page, so it's never answered by asking again */
+const FETCHING = "x-storyloco-fetching"
+
+/**
+ * What of a visitor's request is passed on when the middleware asks for the page itself: what a
+ * CDN keeps a copy under beside its address, and the cookies a key is read from. Nothing that
+ * says where they are: a page that goes by that isn't shared, and is rendered for them instead.
+ */
+const PASSED_ON = ["accept", "accept-encoding", "cookie"]
+
 /** What a middleware does beyond its keys */
 export type Options = {
 	/**
-	 * Parameters taken off a request before the CDN looks it up, so every ad click and campaign
-	 * link is answered with the copy everyone shares: `TRACKING` unless said, or `false` to leave
-	 * every address as it came, for a site whose server reads them.
+	 * Parameters taken off a request before it's answered, so every ad click and campaign link
+	 * gets the copy everyone shares: `TRACKING` unless said, or `false` to leave every address as
+	 * it came, for a site whose server reads them.
 	 */
 	tracking?: Array<string | RegExp> | false
+	/**
+	 * How a link with tracking parameters is answered once they're off.
+	 *
+	 * `"fetch"`, the default, is for a CDN that keeps a response under the address the visitor
+	 * asked for whatever a rewrite says, as Vercel's does: the page is asked for here by its clean
+	 * address, a request the CDN answers from its cache, and that answer is handed back. Only a
+	 * response the `cache` hook shared is; anything else is rendered for the visitor as before.
+	 *
+	 * `"rewrite"` only moves the request onto the clean address, for a CDN that keys on where a
+	 * request was rewritten to. On Vercel that saves nothing: each link is still rendered afresh.
+	 */
+	answer?: "fetch" | "rewrite"
+	/** The `fetch` a page is asked for with; the runtime's own unless said */
+	fetch?: typeof globalThis.fetch
+}
+
+const next = (url?: URL | null) =>
+	new Response(null, {
+		headers: url ? { "x-middleware-rewrite": String(url) } : { "x-middleware-next": "1" },
+	})
+
+/**
+ * The shared copy of `clean`, asked for through the CDN on the visitor's behalf, or null when
+ * what came back isn't one: a page that's theirs alone, one the site gave a policy of its own, a
+ * redirect, a failure. The caller renders those for the visitor instead.
+ */
+async function shared_copy(request: Request, clean: URL, fetch: typeof globalThis.fetch) {
+	const headers = new Headers({ [FETCHING]: "1" })
+	for (const name of PASSED_ON) {
+		const value = request.headers.get(name)
+		if (value) headers.set(name, value)
+	}
+	let response: Response
+	try {
+		response = await fetch(clean, { method: request.method, headers, redirect: "manual" })
+	} catch {
+		return null
+	}
+	if (!(response.headers.get(DECIDED) ?? "").startsWith("shared")) {
+		// not read, so let go of
+		await response.body?.cancel().catch(() => {})
+		return null
+	}
+	const answer = new Headers(response.headers)
+	// `fetch` has decoded the body, so what it came as no longer describes it
+	for (const name of ["content-encoding", "content-length", "transfer-encoding"])
+		answer.delete(name)
+	return new Response(response.body, { status: response.status, headers: answer })
 }
 
 /**
  * A whole middleware: the first of `keys` whose cookie a request carries moves it onto its
- * parameter, tracking parameters come off, and every other request passes through. It answers
- * the way Vercel's `rewrite` and `next` do, without needing them.
+ * parameter, a link with tracking parameters is answered with the page's shared copy, and every
+ * other request passes through. It answers the way Vercel's `rewrite` and `next` do, without
+ * needing them.
  *
  * @example
  * ```ts
@@ -226,19 +291,26 @@ export type Options = {
  */
 export function middleware(
 	keys: Array<Key> = [PREVIEW, EDITORS],
-	{ tracking = TRACKING }: Options = {}
+	{ tracking = TRACKING, answer = "fetch", fetch = globalThis.fetch }: Options = {}
 ) {
-	return (request: Request) => {
+	return (request: Request): Response | Promise<Response> => {
 		const key = keys.find((key) => carried(request, key))
 		let url = key && own_key(request, key)
-		if (!key && from_preview(request) && (request.method === "GET" || request.method === "HEAD")) {
+		const previewing =
+			!key && from_preview(request) && (request.method === "GET" || request.method === "HEAD")
+		if (previewing) {
 			url = new URL(request.url)
 			url.searchParams.set(UNCACHED, "1")
 		}
-		if (tracking) url = untracked(request, tracking, url ?? undefined) ?? url
-		return new Response(null, {
-			headers: url ? { "x-middleware-rewrite": String(url) } : { "x-middleware-next": "1" },
-		})
+		const clean = tracking && untracked(request, tracking, url ?? undefined)
+		if (!clean) return next(url)
+
+		// someone's own key, an editor's or a preview's, is never shared, so there's no copy to ask
+		// for; nor is there for the middleware's own request, were it ever to carry the parameters
+		const own = previewing || (!!key && !key.value) || clean.searchParams.has(UNCACHED)
+		if (answer === "rewrite" || own || request.headers.has(FETCHING)) return next(clean)
+
+		return shared_copy(request, clean, fetch).then((copy) => copy ?? next(clean))
 	}
 }
 
