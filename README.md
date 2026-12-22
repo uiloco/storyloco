@@ -759,6 +759,42 @@ keeps whatever a function answers, a draft or a response that sets a cookie incl
 nothing in the response or the middleware can stop it. It isn't safe under an editor, so
 storyloco doesn't offer it.
 
+#### On Cloudflare
+
+A Worker has a cache of its own, [Workers Cache](https://developers.cloudflare.com/workers/cache/),
+and unlike Vercel's it lets the Worker choose the key. `cached` wraps the Cloudflare adapter and
+does what the middleware does there, with no middleware file and nothing to add to
+`cloudflare.config.ts`:
+
+```ts
+// vite.config.ts
+import adapter from '@sveltejs/adapter-cloudflare'
+import { cached } from 'storyloco/vite'
+
+sveltekit({ adapter: cached(adapter()) })
+```
+
+The Worker it builds is two entrypoints: a gateway every request reaches, and the site behind
+the cache. What the `cache` hook shares is kept, a link with tracking parameters is kept under
+its page's key, so it's a hit with nothing asked for twice, and an editor's request, a
+preview's and every write go past the cache altogether. A publish purges it, through the same
+webhook at `/__storyloco/purge`, with nothing to set up.
+
+```ts
+import { TRACKING } from 'storyloco/middleware'
+
+cached(adapter(), {
+	// each location a cached copy of its own, as `chosen` gives it in middleware
+	keys: [{ cookie: 'location', shared: 'all' }],
+	// the site's own campaign parameter too; `false` keeps every parameter in the key
+	tracking: [...TRACKING, 'campaign']
+})
+```
+
+Two things differ from Vercel. Cloudflare doesn't serve a stale copy while a fresh one is
+rendered, so the first visitor after `keep` runs out waits for the render. And each deploy
+starts with an empty cache, unless `cross_version_cache` is turned on for the Worker.
+
 The `editor` hook keeps an editor's responses out of caches and takes `_storyloco` back off
 `event.url`, and the `version` hook keeps a preview going on a cookie. For cookies of the site's own, like a shop's customers, export
 `middleware([{ cookies: [/^session$/, EDITOR_COOKIE], param: '_signed_in' }])` as the default

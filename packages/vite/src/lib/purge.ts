@@ -40,8 +40,9 @@ export const CHANGES = [
 
 export type PurgeOptions = {
 	/**
-	 * Marks everything carrying these tags stale at the CDN. Vercel's own by default, with
-	 * nothing to install; for another CDN, a function that does the same
+	 * Marks everything carrying these tags stale at the CDN. Vercel's own by default, or a
+	 * Cloudflare Worker's behind the `cached` adapter, with nothing to install; for another CDN,
+	 * a function that does the same
 	 */
 	invalidate?: (tags: Array<string>) => unknown
 	/**
@@ -78,6 +79,15 @@ const vercel = () =>
 		Symbol.for("@vercel/request-context")
 	]?.get?.()
 
+/**
+ * A host's own way to purge, left here by what runs the site on it: `cloudflare.ts` does for a
+ * Worker's cache. Read when a site names none and the request isn't on Vercel.
+ */
+const host = () =>
+	(globalThis as unknown as Record<symbol, PurgeOptions["invalidate"]>)[
+		Symbol.for("storyloco/purge")
+	]
+
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms))
 
 /** The purge that's waiting, which a later one joins, pushing it back, rather than repeating */
@@ -95,7 +105,7 @@ export function purged(
 	const { invalidate, tags = [TAG], settle = RECHECK + 1000, defer } = { ...site_purge, ...how }
 	// taken now: Vercel's are the current request's, gone once it's answered
 	const context = vercel()
-	const run = invalidate ?? context?.purge?.invalidateByTag.bind(context.purge)
+	const run = invalidate ?? context?.purge?.invalidateByTag.bind(context.purge) ?? host()
 	if (!run) return Promise.resolve(false)
 
 	const due = Date.now() + settle
@@ -179,7 +189,11 @@ async function passed_on(event: Webhook, body: string, key: string) {
 	try {
 		const told = await fetch(
 			`${env("STORYLOCO_MOXY") ?? MOXY}${path}?key=${encodeURIComponent(key)}`,
-			{ method: "POST", headers: { "content-type": "application/json" }, body }
+			{
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body,
+			}
 		)
 		if (!told.ok) console.error(`storyloco: moxy didn't take the ${event.action}: ${told.status}`)
 	} catch (e) {
@@ -239,7 +253,7 @@ export const purge_with = (setting: (name: string) => Promise<string | undefined
 			const work = purged(how)
 			if (deferred) {
 				// already handed to `defer`; a host with no way to purge is said so now
-				const able = !!(how.invalidate ?? vercel()?.purge)
+				const able = !!(how.invalidate ?? vercel()?.purge ?? host())
 				return able
 					? reply({ purged: "soon", action }, 202)
 					: reply({ purged: false, action, message: "No way to purge here" }, 501)

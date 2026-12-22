@@ -754,6 +754,19 @@ describe("purge", () => {
 		expect(await purged()).toBe(false)
 	})
 
+	test("a host that left its own way to purge is purged with it, with nothing set up", async () => {
+		const at = Symbol.for("storyloco/purge")
+		const tags: Array<Array<string>> = []
+		;(globalThis as Record<symbol, unknown>)[at] = (given: Array<string>) => tags.push(given)
+		try {
+			const response = await purge({ settle: 0 })(post(published))
+			expect(response.status).toBe(200)
+			expect(tags).toEqual([["storyloco"]])
+		} finally {
+			delete (globalThis as Record<symbol, unknown>)[at]
+		}
+	})
+
 	test("on Vercel it purges and defers by itself, with nothing installed", async () => {
 		const context = Symbol.for("@vercel/request-context")
 		const calls: Array<unknown> = []

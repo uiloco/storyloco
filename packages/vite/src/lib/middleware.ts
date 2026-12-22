@@ -273,6 +273,37 @@ async function shared_copy(request: Request, clean: URL, fetch: typeof globalThi
 }
 
 /**
+ * Where a request is answered from, for anything standing ahead of a cache: the URL to serve it
+ * from in place of its own (null for its own), whether tracking parameters came off to get
+ * there, and whether what comes back is the asker's alone, an editor's page or a preview's, so
+ * never one to keep or to hand to anyone else. The first of `keys` whose cookie the request
+ * carries moves it onto that key's parameter.
+ */
+export function routed(
+	request: Request,
+	keys: Array<Key> = [PREVIEW, EDITORS],
+	tracking: Array<string | RegExp> | false = TRACKING
+): { url: URL | null; untracked: boolean; own: boolean } {
+	const key = keys.find((key) => carried(request, key))
+	let url = key && own_key(request, key)
+	const previewing =
+		!key && from_preview(request) && (request.method === "GET" || request.method === "HEAD")
+	if (previewing) {
+		url = new URL(request.url)
+		url.searchParams.set(UNCACHED, "1")
+	}
+	const clean = tracking && untracked(request, tracking, url ?? undefined)
+	const at = clean || url || new URL(request.url)
+	const own =
+		previewing ||
+		(!!key && !key.value) ||
+		at.searchParams.has(UNCACHED) ||
+		// an address that names such a key itself, a preview's link say
+		keys.some((key) => !key.value && at.searchParams.has(key.param))
+	return { url: clean || url || null, untracked: !!clean, own }
+}
+
+/**
  * A whole middleware: the first of `keys` whose cookie a request carries moves it onto its
  * parameter, a link with tracking parameters is answered with the page's shared copy, and every
  * other request passes through. It answers the way Vercel's `rewrite` and `next` do, without
@@ -294,23 +325,13 @@ export function middleware(
 	{ tracking = TRACKING, answer = "fetch", fetch = globalThis.fetch }: Options = {}
 ) {
 	return (request: Request): Response | Promise<Response> => {
-		const key = keys.find((key) => carried(request, key))
-		let url = key && own_key(request, key)
-		const previewing =
-			!key && from_preview(request) && (request.method === "GET" || request.method === "HEAD")
-		if (previewing) {
-			url = new URL(request.url)
-			url.searchParams.set(UNCACHED, "1")
-		}
-		const clean = tracking && untracked(request, tracking, url ?? undefined)
-		if (!clean) return next(url)
-
+		const { url, untracked, own } = routed(request, keys, tracking)
 		// someone's own key, an editor's or a preview's, is never shared, so there's no copy to ask
 		// for; nor is there for the middleware's own request, were it ever to carry the parameters
-		const own = previewing || (!!key && !key.value) || clean.searchParams.has(UNCACHED)
-		if (answer === "rewrite" || own || request.headers.has(FETCHING)) return next(clean)
+		if (!url || !untracked || answer === "rewrite" || own || request.headers.has(FETCHING))
+			return next(url)
 
-		return shared_copy(request, clean, fetch).then((copy) => copy ?? next(clean))
+		return shared_copy(request, url, fetch).then((copy) => copy ?? next(url))
 	}
 }
 
