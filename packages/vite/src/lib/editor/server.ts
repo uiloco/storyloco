@@ -2,7 +2,7 @@ import { redirect } from "@sveltejs/kit"
 import type { Handle } from "../kit.js"
 import { setting, site_token, staging } from "../settings.js"
 import { editor_version } from "./version.js"
-import { purge, purged } from "../cache.js"
+import { purge, purged_after } from "../cache.js"
 import { allowed } from "./content.js"
 import type { Editor } from "./ops.js"
 import {
@@ -70,7 +70,7 @@ const host: Host = {
 		external ? leave(303, location, { external: true }) : leave(303, String(location)),
 	// Storyblok's webhook, answered under the editor's own prefix so a site needs no route for it
 	webhook: purge(),
-	purged,
+	purged: purged_after,
 }
 
 /** Vite's development flag, absent outside a Vite build, like under tests */

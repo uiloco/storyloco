@@ -28,7 +28,7 @@ export const MISSING = "max-age=0, s-maxage=60"
 // the cache tag every response the `cache` hook shares carries, and where a Storyblok webhook posts
 // to purge it, answered by the `editor` and `cache` hooks
 export { PURGE_PATH, TAG }
-export { CHANGES, purged, signed_by_storyblok, type PurgeOptions } from "./purge.js"
+export { CHANGES, purged, purged_after, signed_by_storyblok, type PurgeOptions } from "./purge.js"
 
 /**
  * The endpoint a Storyblok webhook posts to, purging what the `cache` hook shared, so a publish

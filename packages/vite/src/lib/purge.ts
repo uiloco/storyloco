@@ -156,6 +156,28 @@ export function purged(
 	return work
 }
 
+/**
+ * The purge for a publish made through storyloco's editor, which knows the story: where responses
+ * carry the stories they read, only what that story reaches, as Storyblok's webhook would.
+ * Without the story said in full, everything.
+ */
+export function purged_after(story?: { id?: unknown; uuid?: unknown; full_slug?: unknown }) {
+	if (site_purge === false) return Promise.resolve(false)
+	const only =
+		story && site_purge.stories
+			? reached(
+					{
+						action: "published",
+						story_id: story.id,
+						story_uuid: story.uuid,
+						full_slug: story.full_slug,
+					},
+					site_purge.tags?.[0] ?? TAG
+				)
+			: undefined
+	return purged(only ? { tags: only } : {})
+}
+
 const hex = (bytes: ArrayBuffer) =>
 	Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("")
 
@@ -182,7 +204,7 @@ function same(given: string, expected: string) {
 	return differs === 0
 }
 
-type Webhook = {
+export type Webhook = {
 	action?: unknown
 	space_id?: unknown
 	story_id?: unknown

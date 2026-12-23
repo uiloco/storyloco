@@ -12,6 +12,7 @@ import {
 	content_read,
 	purge,
 	purged,
+	purged_after,
 	remote_name,
 	shareable,
 	signed_by_storyblok,
@@ -981,10 +982,16 @@ describe("stories: a publish purges the pages that show the story", () => {
 			await told(event)
 			expect(calls).toEqual([["site"]])
 		}
-		// and a publish from storyloco's own editor, which doesn't say either
+		// a publish from storyloco's own editor reaches the same, when it knows the story in full
 		calls.length = 0
-		expect(await purged()).toBe(true)
-		expect(calls).toEqual([["site"]])
+		expect(await purged_after({ id: 7, uuid: "u7", full_slug: "events/summer" })).toBe(true)
+		expect(calls[0]).toContain("site-s7")
+		expect(calls[0]).not.toContain("site")
+		for (const story of [undefined, { id: 7 }]) {
+			calls.length = 0
+			expect(await purged_after(story)).toBe(true)
+			expect(calls).toEqual([["site"]])
+		}
 		cache({})
 	})
 })

@@ -60,7 +60,7 @@ export type Host = {
 	/** Storyblok's webhook, purging what the site shared */
 	webhook(visit: { request: Request }): Promise<Response>
 	/** Purge what the site shared, after a publish */
-	purged(): Promise<unknown>
+	purged(story?: { id?: unknown; uuid?: unknown; full_slug?: unknown }): Promise<unknown>
 	/**
 	 * Changes to the cookie that asks for edit mode as a sign-in lands. SvelteKit's hook reads and
 	 * drops it on the server; a page that has to do that itself needs to be able to read it
@@ -351,17 +351,27 @@ export async function route(
 			const token = await host.site_token()
 			// done by moxy where it can, so a change to it doesn't wait on this site's next release
 			// visitors see a publish as soon as the cache lets them: purged from here, webhook or not
-			const published = () =>
-				body?.op === "publish" && void host.purged().catch((e) => console.error(e))
+			const published = async () => {
+				if (body?.op !== "publish") return
+				// which story it was, in full, so the purge can be of the pages that show it; asked
+				// before the purge is, which has to start while the request is still being answered
+				const story = await editor
+					.mapi<{ story?: { id: number; uuid: string; full_slug: string } }>(
+						`/stories/${body.story}`
+					)
+					.then(({ story }) => story)
+					.catch(() => undefined)
+				void host.purged(story).catch((e) => console.error(e))
+			}
 			const moved = await editor.in_moxy(body, token)
 			if (moved) {
-				if (moved.ok) published()
+				if (moved.ok) await published()
 				return moved
 			}
 			const run = () => operate(editor, body, { moxy, origin: url.origin, token })
 			const result =
 				CHANGES.has(body?.op) && id(body.story) ? await editor.locked(body.story, run) : await run()
-			published()
+			await published()
 			return Response.json(result)
 		} catch (e) {
 			if (e instanceof EditorError)

@@ -886,9 +886,9 @@ publish purges the tags it reaches and leaves the rest cached.
 | a list of named stories (`by_uuids`, `by_ids`, `by_slugs`) | one of them               |
 | any other list, or the whole link tree                     | any story                 |
 
-A story moved, unpublished or deleted, a datasource, an asset replaced and a release still purge
-everything, as does a publish from storyloco's own editor. So does a page whose reads couldn't
-all be seen: one that streams, or that read nothing through the client at all.
+A publish from storyloco's own editor purges the same way. A story moved, unpublished or deleted,
+a datasource, an asset replaced and a release still purge everything. So does a page whose reads
+couldn't all be seen: one that streams, or that read nothing through the client at all.
 `x-storyloco-tags` on a response says what it was tagged with, or why any publish purges it.
 
 Three things to know before turning it on:
