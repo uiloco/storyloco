@@ -20,6 +20,7 @@ import {
 	uncached,
 	verdict,
 } from "./cache.js"
+import { version_shared } from "./purge.js"
 import { StoryblokClient } from "./storyblok.svelte"
 
 const SITE = "https://example.com"
@@ -790,6 +791,56 @@ describe("purge", () => {
 			expect(calls).toEqual([[TAG]])
 		} finally {
 			delete global[context]
+		}
+	})
+
+	test("a live site on Vercel shares the cache version, and a webhook has it forgotten", async () => {
+		const context = Symbol.for("@vercel/request-context")
+		const kept = new Map<string, unknown>()
+		const did: Array<string> = []
+		const pending: Array<Promise<unknown>> = []
+		const api = {
+			purge: { invalidateByTag: async () => {} },
+			cache: {
+				get: async (key: string) => kept.get(key),
+				set: async (key: string, value: unknown, how?: { ttl?: number }) =>
+					void (did.push(`set ${value} for ${how?.ttl}`), kept.set(key, value)),
+				delete: async (key: string) => void (did.push("delete"), kept.delete(key)),
+				expireTag: async (tag: unknown) => void did.push(`expire ${tag}`),
+			},
+			waitUntil: (promise: Promise<unknown>) => void pending.push(promise),
+		}
+		const global = globalThis as unknown as Record<symbol, unknown>
+		const was = process.env.VERCEL_ENV
+		global[context] = { get: () => api }
+		try {
+			// a preview is reached by no webhook: nothing's shared there
+			process.env.VERCEL_ENV = "preview"
+			expect(version_shared()).toBeUndefined()
+
+			process.env.VERCEL_ENV = "production"
+			const where = version_shared()!
+			expect(await where.get()).toBeUndefined()
+			await where.set(100)
+			expect(await where.get()).toBe(100)
+			// an older one never replaces it, and the same one is left to run out
+			await where.set(90)
+			await where.set(100)
+			expect(did).toEqual(["set 100 for 900"])
+
+			const response = await purge({ settle: 0, remember: false })(post(published))
+			expect(response.status).toBe(202)
+			await Promise.all(pending)
+			// forgotten everywhere, twice, for a read that came back late with the old one
+			expect(did.filter((it) => it.endsWith("/cv"))).toEqual([
+				"expire storyloco/cv",
+				"expire storyloco/cv",
+			])
+			expect(await version_shared()!.get()).toBeUndefined()
+		} finally {
+			delete global[context]
+			if (was === undefined) delete process.env.VERCEL_ENV
+			else process.env.VERCEL_ENV = was
 		}
 	})
 

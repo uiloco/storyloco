@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test"
 import { RECHECK } from "./core"
-import { rechecked } from "./recheck"
+import { rechecked, versioned_by } from "./recheck"
 
 /** A stand-in for the SDK: a read without a version learns the current one, as Storyblok answers */
 function sdk() {
@@ -12,6 +12,7 @@ function sdk() {
 		publish: () => current++,
 		clearCacheVersion: () => (version = 0),
 		cacheVersion: () => version,
+		setCacheVersion: (cv: number) => (version = cv),
 		async get(fails = false) {
 			sent.push(version || undefined)
 			await new Promise((done) => setTimeout(done, 5))
@@ -68,5 +69,112 @@ describe("rechecked", () => {
 		const started = Date.now()
 		await Promise.allSettled([1, 2, 3].map(() => read(api, () => api.get(true))))
 		expect(Date.now() - started).toBeLessThan(14)
+	})
+
+	describe("where servers share the version", () => {
+		/** Somewhere to share it, counting what's asked of it */
+		function store(cv?: number) {
+			const did: Array<string> = []
+			return {
+				did,
+				value: () => cv,
+				forget: () => (cv = undefined),
+				get: async () => (did.push("get"), cv),
+				set: async (next: number) => void (did.push(`set ${next}`), (cv = next)),
+			}
+		}
+		const sharing = (where: ReturnType<typeof store> | undefined) => {
+			versioned_by(() => where)
+			return () => versioned_by(undefined)
+		}
+
+		it("reads at the shared version, and never asks Storyblok for one", async () => {
+			const where = store(100)
+			const done = sharing(where)
+			try {
+				const api = sdk()
+				let time = 0
+				const read = rechecked(() => time)
+				await Promise.all([1, 2, 3].map(() => read(api, () => api.get())))
+				time += RECHECK + 1
+				await read(api, () => api.get())
+				expect(api.sent).toEqual([100, 100, 100, 100])
+				expect(where.did).toEqual(["get", "get"])
+			} finally {
+				done()
+			}
+		})
+
+		it("learns it with one read when none is shared, and shares what it learned", async () => {
+			const where = store()
+			const done = sharing(where)
+			try {
+				const api = sdk()
+				const read = rechecked()
+				await Promise.all([1, 2, 3].map(() => read(api, () => api.get())))
+				expect(api.sent).toEqual([undefined, 100, 100])
+				expect(where.did).toEqual(["get", "set 100"])
+			} finally {
+				done()
+			}
+		})
+
+		it("sees a publish once the shared version is forgotten, and not before", async () => {
+			const where = store(100)
+			const done = sharing(where)
+			try {
+				const api = sdk()
+				let time = 0
+				const read = rechecked(() => time)
+				await read(api, () => api.get())
+				api.publish()
+				time += RECHECK + 1
+				expect(await read(api, () => api.get())).toBe(101)
+				// read at the old one, which Storyblok answered from its cache
+				expect(api.sent).toEqual([100, 100])
+				where.forget()
+				time += RECHECK + 1
+				await read(api, () => api.get())
+				expect(api.sent).toEqual([100, 100, undefined])
+				expect(where.value()).toBe(101)
+			} finally {
+				done()
+			}
+		})
+
+		it("doesn't go back to an older shared version than the one it has", async () => {
+			const where = store(90)
+			const done = sharing(where)
+			try {
+				const api = sdk()
+				api.setCacheVersion(100)
+				const read = rechecked()
+				await read(api, () => api.get())
+				expect(api.sent).toEqual([100])
+			} finally {
+				done()
+			}
+		})
+
+		it("forgets and learns as before when the lookup fails, or there's nowhere", async () => {
+			const broken = { ...store(), get: async () => Promise.reject(new Error("down")) }
+			let done = sharing(broken)
+			try {
+				const api = sdk()
+				await rechecked()(api, () => api.get())
+				expect(api.sent).toEqual([undefined])
+			} finally {
+				done()
+			}
+			done = sharing(undefined)
+			try {
+				const api = sdk()
+				api.setCacheVersion(100)
+				await rechecked()(api, () => api.get())
+				expect(api.sent).toEqual([undefined])
+			} finally {
+				done()
+			}
+		})
 	})
 })

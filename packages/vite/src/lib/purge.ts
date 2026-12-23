@@ -1,5 +1,6 @@
 import { RECHECK } from "./core.js"
 import { tree, unchanged, type Kept } from "./links.js"
+import type { Shared } from "./recheck.js"
 import { published } from "./reads.js"
 import { MOXY, env, env_token } from "./site.js"
 
@@ -138,6 +139,73 @@ function remembered(tag: string): Kept | undefined {
 	}
 }
 
+/** How long a shared version is gone by, in seconds: a webhook that never came is made up for by then */
+const VERSION_FOR = 15 * 60
+const VERSION_KEY = "storyloco/cv"
+
+/** How long after a change a read sent before it may still come back, to share the old version */
+const STRAGGLE = 1_000
+
+/**
+ * Where a live site's servers share Storyblok's cache version: Vercel's Runtime Cache, for the
+ * request under way. There each asks it in place of Storyblok, whose answer to a read without
+ * a version is one it counts. A server that finds none there asks Storyblok and shares what it
+ * learns, never an older one over a newer, and the webhook has it forgotten when a publish
+ * lands. Nowhere on a site that doesn't purge, which no webhook tells of a publish, or on a
+ * preview, which none reaches.
+ */
+export function version_shared(): (Shared & { forget: () => Promise<unknown> }) | undefined {
+	if (site_purge === false || env("VERCEL_ENV") !== "production") return
+	const context = vercel()
+	const cache = context?.cache
+	if (!cache) return
+	const get = async () => {
+		const cv = await cache.get(VERSION_KEY)
+		return typeof cv === "number" ? cv : undefined
+	}
+	return {
+		get,
+		set(cv) {
+			const work = (async () => {
+				const have = await get().catch(() => undefined)
+				// the same one is left to run out, so it's learned afresh now and then
+				if (have === undefined || cv > have)
+					await cache.set(VERSION_KEY, cv, {
+						name: VERSION_KEY,
+						tags: [VERSION_KEY],
+						ttl: VERSION_FOR,
+					})
+			})()
+			// it's said once the response is on its way, when the function may be stopped
+			context.waitUntil?.(work.catch(() => {}))
+			return work
+		},
+		// everywhere: it's kept by region, and expiring its tag is what reaches them all
+		forget: async () => {
+			await cache.expireTag(VERSION_KEY)
+			await cache.delete(VERSION_KEY)
+		},
+	}
+}
+
+/**
+ * Has every server forget the version a change left behind, so the pages purged for it are
+ * rendered with what changed: the next read in each region asks Storyblok, and shares the
+ * answer. Twice, since a read sent before the change may come back after the first and share
+ * the old one. Never rejects.
+ */
+async function version_told() {
+	const where = version_shared()
+	if (!where) return
+	try {
+		await where.forget()
+		await sleep(STRAGGLE)
+		await where.forget()
+	} catch (e) {
+		console.error("storyloco: the shared cache version wasn't forgotten", e)
+	}
+}
+
 /**
  * The purge for an event, with the tags a publish reaches worked out first where responses
  * carry the stories they read: the link tree is read, to tell whether the story's link changed.
@@ -153,10 +221,15 @@ function purged_for(
 	const tag = how.tags?.[0] ?? site_purge.tags?.[0] ?? TAG
 	const kept = stories ? remembered(tag) : undefined
 	const id = Number(event.story_id)
-	// everything, which forgets the tree as it goes
-	if (!stories || !reached(event, tag)) return purged(how)
-	if (!kept) return purged({ ...how, tags: reached(event, tag) })
 	const context = vercel()
+	// whatever changed, the space is at a new version: servers are told before the purge, which
+	// waits long enough for each to have looked
+	const told = version_told()
+	const after = (work: Promise<boolean>) => Promise.all([work, told]).then(([done]) => done)
+	;(how.defer ?? site_purge.defer ?? context?.waitUntil?.bind(context) ?? held())?.(told)
+	// everything, which forgets the tree as it goes
+	if (!stories || !reached(event, tag)) return after(purged(how))
+	if (!kept) return after(purged({ ...how, tags: reached(event, tag) }))
 	const invalidate =
 		how.invalidate ??
 		site_purge.invalidate ??
@@ -164,7 +237,7 @@ function purged_for(
 		host()
 	const token = site_purge.token ?? (async () => env_token())
 	const work = (async () => {
-		const same = await unchanged(id, kept, async () => tree(await token()))
+		const [same] = await Promise.all([unchanged(id, kept, async () => tree(await token())), told])
 		// deferred by this, as a whole, below: the purge within it isn't to defer itself
 		return purged({ ...how, invalidate, defer: () => {}, tags: reached(event, tag, !same) })
 	})()

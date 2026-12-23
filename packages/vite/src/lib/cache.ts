@@ -4,7 +4,15 @@ import { milliseconds, type Duration } from "./duration.js"
 import { editor_version } from "./editor/version.js"
 import { UNCACHED, type Choice } from "./middleware.js"
 import { setting, site_token } from "./settings.js"
-import { PURGE_PATH, TAG, purge_with, purges_with, type PurgeOptions } from "./purge.js"
+import {
+	PURGE_PATH,
+	TAG,
+	purge_with,
+	purges_with,
+	version_shared,
+	type PurgeOptions,
+} from "./purge.js"
+import { versioned_by } from "./recheck.js"
 import { ANY, reads, scoped, tagged, told, type Reads } from "./reads.js"
 
 /**
@@ -379,6 +387,8 @@ function create({
 			: { ...(tag && { tags: [tag] }), ...(fine && { stories, token: site_token }), ...purging }
 	)
 	const webhook = purging === false ? null : purge()
+	// a site the webhook tells of a publish needn't ask Storyblok whether there's been one
+	versioned_by(purging === false ? undefined : version_shared)
 
 	return async ({ event, resolve }) => {
 		// reached here on a site without the `editor` hook, which answers it otherwise
