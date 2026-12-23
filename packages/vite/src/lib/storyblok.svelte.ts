@@ -7,6 +7,7 @@ import { error } from "@sveltejs/kit"
 import { in_place, track } from "./editor/client.js"
 import Block from "./block.svelte"
 import { reading } from "./reads.js"
+import { NOT_FOUND, absent } from "./absent.js"
 import { rechecked } from "./recheck.js"
 
 // what a site reads and links with, the same in `storyloco/react`
@@ -79,6 +80,13 @@ export interface ClientOptions {
 	 * `cause` is the Storyblok error, when there was one.
 	 */
 	error?: ErrorBody
+	/**
+	 * `false` to ask Storyblok about every story. By default a server answers "not found"
+	 * itself for a slug the space's link tree has no published story at, since asking
+	 * Storyblok for a story it has never been asked for is a request it counts, and most
+	 * such addresses are a crawler's guesses.
+	 */
+	missing?: boolean
 }
 
 /** Shapes the body of a 404 (missing story) or 500 (anything else Storyblok threw) */
@@ -177,13 +185,35 @@ export class StoryblokClient {
 		)
 	}
 
+	/**
+	 * Whether a read is for a story that surely isn't there, which a server knows from the
+	 * space's link tree: answered here, where asking Storyblok would be a request it counts.
+	 * Never in a browser, which would have to read the whole tree to ask after one page.
+	 */
+	#absent(api: API, path: string, params: unknown) {
+		if (!this.#missing || typeof window !== "undefined") return false
+		const { region, endpoint } = this.#api_options as { region?: string; endpoint?: string }
+		if (endpoint || (region && region !== "eu")) return false
+		return this.#missing(path, params, api.cacheVersion())
+	}
+	#missing: ReturnType<typeof absent> | undefined = absent(
+		() => this.#api_options.accessToken || this.#access_token
+	)
+
 	/** Fetch a single story or collection of stories */
-	get: API["get"] = (...args) => this.#noted(args[0], args[1], (api) => api.get(...args))
+	get: API["get"] = (...args) =>
+		this.#noted(args[0], args[1], (api) =>
+			this.#absent(api, args[0], args[1]) ? Promise.reject(NOT_FOUND) : api.get(...args)
+		)
 	/** Fetch all stories matching criteria (handles pagination automatically) */
 	getAll: API["getAll"] = (...args) => this.#noted(args[0], args[1], (api) => api.getAll(...args))
 	/** Fetch a specific story by slug */
 	getStory: API["getStory"] = (...args) =>
-		this.#noted(`cdn/stories/${args[0]}`, args[1], (api) => api.getStory(...args))
+		this.#noted(`cdn/stories/${args[0]}`, args[1], (api) =>
+			this.#absent(api, `cdn/stories/${args[0]}`, args[1])
+				? Promise.reject(NOT_FOUND)
+				: api.getStory(...args)
+		)
 	/** Make a POST request to the Storyblok API */
 	post: API["post"] = async (...args) => (await this.#api()).post(...args)
 	/** Make a PUT request to the Storyblok API */
@@ -216,9 +246,11 @@ export class StoryblokClient {
 		relations = [],
 		aliases = {},
 		error = default_error,
+		missing,
 	}: ClientOptions) {
 		this.#access_token = token
 		this.#api_options = api
+		if (missing === false) this.#missing = undefined
 		this.#component_imports = components
 		this.relations = relations
 		this.aliases = aliases
