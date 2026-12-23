@@ -880,6 +880,8 @@ Storyblok again. There's nothing to set up.
 | a list of named stories (`by_uuids`, `by_ids`, `by_slugs`)       | one of them                                  |
 | any other list of stories                                        | any story                                    |
 
+**Rendering a page doesn't cost a Storyblok request.** Storyblok counts a read that reaches its backend, and answers one that carries the space's current cache version from its CDN, uncounted. A server has to learn that version somehow, and asking Storyblok is itself a counted request: on a quiet site, a server asking every few seconds means nearly every render pays for one. So on Vercel a live site's servers share the version in the Runtime Cache, with nothing to set up. A server reads it from there, and asks Storyblok only when there's none. The purge webhook has it forgotten when a publish lands, so the pages purged for that publish are rendered with what changed, and it runs out after 15 minutes, which is how long a publish could take to show if its webhook never arrived. It needs that webhook: a site with `purge: false` keeps asking Storyblok, as do previews and local servers, which no webhook reaches, and hosts other than Vercel.
+
 **A menu doesn't make every publish purge every page.** A page that links to a story shows its
 name and where it is, not what's in it, and most publishes change neither. So the link tree is
 remembered between publishes, and one that leaves a story's link as it was purges the pages that

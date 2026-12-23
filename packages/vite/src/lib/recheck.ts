@@ -10,12 +10,34 @@ import { RECHECK } from "./core.js"
  * to learn the current one. Forgetting it for every read at once made each read of a render a
  * counted one, since a render's reads go out together. Here one read goes out without it, and
  * the rest wait for what it learns.
+ *
+ * That one read is still counted, and on a quiet site nearly every render comes after the
+ * version was forgotten. So where servers have somewhere to share it, they do: the version is
+ * looked up there in place of being forgotten, the webhook puts the new one there when a
+ * publish lands, and only a server that finds nothing there asks Storyblok.
  */
 
 /** What of the SDK's client this needs */
 export type Versioned = {
 	clearCacheVersion: () => void
 	cacheVersion: () => number | undefined
+	setCacheVersion?: (cv: number) => void
+}
+
+/** Where servers share the version: what it says is current, and somewhere to say what was learned */
+export type Shared = {
+	get: () => Promise<number | undefined>
+	set: (cv: number) => Promise<unknown>
+}
+
+let shared: (() => Shared | undefined) | undefined
+
+/**
+ * Set by the `cache` hook: how to find where the version is shared, for the request under way.
+ * Unset, or with nowhere found, the version is forgotten every `RECHECK` and learned again.
+ */
+export function versioned_by(find: typeof shared) {
+	shared = find
 }
 
 /** How many reads in a row may go out alone to learn the version, before the rest stop waiting */
@@ -35,26 +57,56 @@ export function rechecked(now: () => number = () => Date.now()) {
 	let checked = -Infinity
 	let leads = 0
 	let leading: Promise<void> | undefined
+	/** Where to say what the next read to learn the version learns */
+	let telling: Shared | undefined
+
+	/** Waits on a read that's learning the version; false when it hung, and is waited on no more */
+	async function waited(current: Promise<void>) {
+		let timer: ReturnType<typeof setTimeout> | undefined
+		const learned = await Promise.race([
+			current.then(() => true),
+			new Promise<boolean>((done) => (timer = setTimeout(() => done(false), HOLD))),
+		])
+		clearTimeout(timer)
+		// a read that hangs is no longer waited on by those that come after either
+		if (!learned && leading === current) leading = undefined
+		return learned
+	}
+
+	/** The version as servers share it, taken up; forgotten when there's none, for a read to learn */
+	async function looked(api: Versioned, where: Shared) {
+		let timer: ReturnType<typeof setTimeout> | undefined
+		const current = await Promise.race([
+			where.get().catch(() => undefined),
+			new Promise<undefined>((done) => (timer = setTimeout(() => done(undefined), HOLD))),
+		])
+		clearTimeout(timer)
+		if (typeof current === "number" && current > 0) {
+			// never back: this server may have learned of a publish before it was shared
+			if (current > (api.cacheVersion() ?? 0)) api.setCacheVersion!(current)
+		} else {
+			api.clearCacheVersion()
+			telling = where
+		}
+	}
 
 	return async function read<T>(api: Versioned, run: () => Promise<T>): Promise<T> {
-		for (let current = leading; current; current = leading) {
-			let timer: ReturnType<typeof setTimeout> | undefined
-			const learned = await Promise.race([
-				current.then(() => true),
-				new Promise<boolean>((done) => (timer = setTimeout(() => done(false), HOLD))),
-			])
-			clearTimeout(timer)
-			if (!learned) {
-				// a read that hangs is no longer waited on by those that come after either
-				if (leading === current) leading = undefined
-				return run()
-			}
-		}
+		while (leading) if (!(await waited(leading))) return run()
 
 		if (now() - checked > RECHECK) {
 			checked = now()
 			leads = 0
-			api.clearCacheVersion()
+			const where = api.setCacheVersion && shared?.()
+			if (!where) api.clearCacheVersion()
+			else {
+				// reads that arrive meanwhile wait on the lookup, as they would on a read
+				const mine: Promise<void> = looked(api, where).then(() => {
+					if (leading === mine) leading = undefined
+				})
+				leading = mine
+				await mine
+				while (leading) if (!(await waited(leading))) return run()
+			}
 		}
 		if (api.cacheVersion() || leads >= LEADS) return run()
 
@@ -66,6 +118,11 @@ export function rechecked(now: () => number = () => Date.now()) {
 				() => {}
 			)
 			.then(() => {
+				const learned = api.cacheVersion()
+				if (telling && learned) {
+					void telling.set(learned).catch(() => {})
+					telling = undefined
+				}
 				if (leading === mine) leading = undefined
 			})
 		leading = mine
