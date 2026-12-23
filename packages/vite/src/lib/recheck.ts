@@ -44,7 +44,11 @@ export function rechecked(now: () => number = () => Date.now()) {
 				new Promise<boolean>((done) => (timer = setTimeout(() => done(false), HOLD))),
 			])
 			clearTimeout(timer)
-			if (!learned) return run()
+			if (!learned) {
+				// a read that hangs is no longer waited on by those that come after either
+				if (leading === current) leading = undefined
+				return run()
+			}
 		}
 
 		if (now() - checked > RECHECK) {

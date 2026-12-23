@@ -28,16 +28,19 @@ function asked(
 
 describe("gateway", () => {
 	it("keeps a page under its own address", () => {
-		expect(asked("/about")).toEqual({ url: "/about", through: { key: "/about" } })
-		expect(asked("/news?page=2")).toEqual({ url: "/news?page=2", through: { key: "/news?page=2" } })
+		expect(asked("/about")).toEqual({ url: "/about", through: { key: "site.test/about" } })
+		expect(asked("/news?page=2")).toEqual({
+			url: "/news?page=2",
+			through: { key: "site.test/news?page=2" },
+		})
 	})
 
 	it("keeps a link with tracking parameters under its page's key, and asks the site for the page", () => {
 		expect(asked("/about?gclid=abc&utm_source=x")).toEqual({
 			url: "/about",
-			through: { key: "/about" },
+			through: { key: "site.test/about" },
 		})
-		expect(asked("/news?page=2&fbclid=abc").through).toEqual({ key: "/news?page=2" })
+		expect(asked("/news?page=2&fbclid=abc").through).toEqual({ key: "site.test/news?page=2" })
 	})
 
 	it("never keeps an editor's request, a preview's, or a write", () => {
@@ -59,16 +62,16 @@ describe("gateway", () => {
 		const init = { headers: { cookie: "location=london" } }
 		expect(asked("/about?gclid=a", init, keys)).toEqual({
 			url: "/about?_location=london",
-			through: { key: "/about?_location=london" },
+			through: { key: "site.test/about?_location=london" },
 		})
 		expect(asked("/about", { headers: { cookie: "location=all" } }, keys).through).toEqual({
-			key: "/about",
+			key: "site.test/about",
 		})
 	})
 
 	it("leaves every parameter in the key when told to", () => {
 		expect(asked("/about?gclid=a", {}, undefined, { tracking: false }).through).toEqual({
-			key: "/about?gclid=a",
+			key: "site.test/about?gclid=a",
 		})
 	})
 })

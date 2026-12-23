@@ -37,6 +37,7 @@ export function gateway(
 		const asked = url ? new Request(url, request) : request
 		if (own) return behind(asked, { kept: false })
 		const at = url ?? new URL(request.url)
-		return behind(asked, { key: at.pathname + at.search })
+		// the host too: a Worker answering for more than one keeps a copy for each
+		return behind(asked, { key: at.host + at.pathname + at.search })
 	}
 }

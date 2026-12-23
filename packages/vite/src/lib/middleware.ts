@@ -211,8 +211,10 @@ const FETCHING = "x-storyloco-fetching"
  * What of a visitor's request is passed on when the middleware asks for the page itself: what a
  * CDN keeps a copy under beside its address, and the cookies a key is read from. Nothing that
  * says where they are: a page that goes by that isn't shared, and is rendered for them instead.
+ * Nor `accept-encoding`: the body is decoded here, so it's the runtime's `fetch` that says what
+ * it can decode, not the visitor's browser, whose `zstd` it may not.
  */
-const PASSED_ON = ["accept", "accept-encoding", "cookie"]
+const PASSED_ON = ["accept", "cookie"]
 
 /** What a middleware does beyond its keys */
 export type Options = {

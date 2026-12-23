@@ -272,7 +272,8 @@ describe("tracking parameters", () => {
 		const [inner] = asked
 		expect(inner.method).toBe("HEAD")
 		expect(inner.headers.get("accept")).toBe("text/html")
-		expect(inner.headers.get("accept-encoding")).toBe("br")
+		// the runtime's `fetch` decodes the body, so it says what it can decode
+		expect(inner.headers.has("accept-encoding")).toBe(false)
 		expect(inner.headers.get("cookie")).toBe("theme=dark")
 		expect(inner.headers.get("x-storyloco-fetching")).toBe("1")
 		expect(inner.headers.has("user-agent")).toBe(false)

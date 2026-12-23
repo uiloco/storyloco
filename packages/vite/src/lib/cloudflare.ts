@@ -17,6 +17,15 @@ export { EDITORS, PREVIEW, TRACKING, chosen } from "./middleware.js"
 const TAGGED = "vercel-cache-tag"
 const CLOUDFLARE_TAG = "cache-tag"
 
+/**
+ * What says how long a response is kept. Workers Cache keeps one that says nothing anyway, a
+ * 200 for two hours, and the `cache` hook says nothing on what it didn't share: a visitor's own
+ * page, kept under the key everyone is answered from. So one that says nothing is told not to
+ * be kept, in the header only Cloudflare's cache reads.
+ */
+const STATED = ["cache-control", "cdn-cache-control", "cloudflare-cdn-cache-control", "expires"]
+const CLOUDFLARE_POLICY = "cloudflare-cdn-cache-control"
+
 /** Where `purge.ts` finds a host's own way to purge, with nothing to set up */
 const PURGE = Symbol.for("storyloco/purge")
 
@@ -45,10 +54,13 @@ export function cached(site: Site, keys?: Array<Key>, options?: GatewayOptions) 
 		async fetch(request: Request) {
 			const response = await site.fetch(request, this.env, this.ctx)
 			const tag = response.headers.get(TAGGED)
-			if (!tag) return response
-			const tagged = new Response(response.body, response)
-			tagged.headers.set(CLOUDFLARE_TAG, tag)
-			return tagged
+			const stated = STATED.some((name) => response.headers.has(name))
+			// a socket's answer is handed on as it is: there's nothing of it to keep
+			if ((!tag && stated) || response.status === 101) return response
+			const answer = new Response(response.body, response)
+			if (tag) answer.headers.set(CLOUDFLARE_TAG, tag)
+			if (!stated) answer.headers.set(CLOUDFLARE_POLICY, "no-store")
+			return answer
 		}
 	}
 
