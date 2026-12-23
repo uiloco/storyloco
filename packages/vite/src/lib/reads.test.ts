@@ -62,6 +62,13 @@ describe("what a read is tagged with", () => {
 		expect(tags().tags.sort()).toEqual(["n3", "s1", "s2"])
 	})
 
+	test("the stories a story is grouped with, as links to them", () => {
+		const { read, tags } = request()
+		const alternates = [{ id: 9, name: "Über uns", slug: "ueber-uns", full_slug: "de/ueber-uns" }]
+		read("cdn/stories/about", {}, { data: { story: { ...story(1, "about"), alternates } } })
+		expect(tags().tags.sort()).toEqual(["n9", "s1"])
+	})
+
 	test("a link or relation to a story that isn't published is purged by any publish", () => {
 		const linked = request()
 		linked.read(
@@ -224,6 +231,35 @@ describe("what a read is tagged with", () => {
 		expect(tags()).toEqual({ tags: [ANY], why: "nothing read from Storyblok" })
 		read("cdn/tags", {}, { data: { tags: [] } })
 		expect(tags().tags).toEqual([LISTS])
+	})
+})
+
+describe("a list in another language", () => {
+	test("is any publish's: its slugs may be that language's, and a publish says the default's", () => {
+		const asked = request()
+		asked.read("cdn/stories", { starts_with: "news/", language: "de" }, { data: { stories: [] } })
+		expect(asked.tags().tags).toEqual([LISTS])
+
+		const answered = request()
+		answered.read(
+			"cdn/stories",
+			{ starts_with: "de/news/" },
+			{ data: { stories: [{ ...story(4, "de/news/a"), lang: "de" }] } }
+		)
+		expect(answered.tags().tags).toEqual([LISTS])
+
+		const links = request()
+		links.read("cdn/links", { starts_with: "news/", language: "de" }, { data: { links: {} } })
+		expect(links.tags().tags).toEqual([LINKS])
+
+		// the default language's is the folder's, as ever
+		const plain = request()
+		plain.read(
+			"cdn/stories",
+			{ starts_with: "news/", language: "default" },
+			{ data: { stories: [{ ...story(4, "news/a"), lang: "default" }] } }
+		)
+		expect(plain.tags().tags).toEqual([`w${short("news/")}`])
 	})
 })
 

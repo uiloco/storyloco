@@ -252,7 +252,8 @@ export type CacheOptions = {
 	 * unpublished or deleted, a datasource and a release still purge everything.
 	 * `x-storyloco-tags` on a response says what it was given.
 	 *
-	 * On by default. It trusts that what a page shows of Storyblok, it read through the client
+	 * On by default, unless the site purges a CDN of its own (`purge.invalidate`), which was set
+	 * up for the one tag. It trusts that what a page shows of Storyblok, it read through the client
 	 * while rendering: false for a site that fetches content another way, or keeps it in memory
 	 * from one request to the next, whose pages would otherwise outlive a change by `keep`
 	 */
@@ -366,8 +367,8 @@ function create({
 	queries,
 	not_found,
 	tag = TAG,
-	stories = true,
 	purge: purging,
+	stories = !(purging && purging.invalidate),
 }: CacheOptions = {}): Handle {
 	const named = queries === false ? false : new Set(queries)
 	// the site's way of purging, which a publish through the editor and the webhook both go by

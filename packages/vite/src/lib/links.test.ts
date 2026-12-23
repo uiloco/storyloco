@@ -68,35 +68,54 @@ describe("the link tree as it is now", () => {
 
 describe("whether a publish changed the story's link", () => {
 	const now: Links = { 1: "a", 2: "b" }
+	const at = 1_000_000
+	const later = at + 60_000
 
-	test("unchanged only when it's remembered and the same, and then nothing's written", async () => {
-		const { kept, did } = memory({ 1: "a", 2: "b" })
-		expect(await unchanged(1, kept, async () => now)).toBe(true)
+	test("unchanged only when it's remembered, settled and the same, and then nothing's written", async () => {
+		const { kept, did } = memory({ at, links: { 1: "a", 2: "b" } })
+		expect(await unchanged(1, kept, async () => now, later)).toBe(true)
 		expect(did).toEqual(["get"])
 	})
 
 	test("nothing remembered: changed, and the tree's remembered for the next", async () => {
 		const { kept, did, value } = memory()
-		expect(await unchanged(1, kept, async () => now)).toBe(false)
+		expect(await unchanged(1, kept, async () => now, at)).toBe(false)
 		expect(did).toEqual(["get", "set"])
-		expect(value()).toEqual(now)
-		expect(await unchanged(1, kept, async () => now)).toBe(true)
+		expect(value()).toEqual({ at, links: now })
+		expect(await unchanged(1, kept, async () => now, later)).toBe(true)
+	})
+
+	test("a tree just remembered isn't gone by: it may hold what another publish on its way changed", async () => {
+		// two stories renamed and published together: the first's handling remembers both as renamed
+		const { kept, did, value } = memory()
+		expect(await unchanged(1, kept, async () => now, at)).toBe(false)
+		// the second's finds its link as remembered, and still says changed, leaving the tree to settle
+		did.length = 0
+		expect(await unchanged(2, kept, async () => now, at + 500)).toBe(false)
+		expect(did).toEqual(["get"])
+		expect(value()).toEqual({ at, links: now })
+		expect(await unchanged(2, kept, async () => now, later)).toBe(true)
 	})
 
 	test("a link that differs, or is new: changed, forgotten everywhere, remembered afresh", async () => {
-		const renamed = memory({ 1: "old", 2: "b" })
-		expect(await unchanged(1, renamed.kept, async () => now)).toBe(false)
+		const renamed = memory({ at, links: { 1: "old", 2: "b" } })
+		expect(await unchanged(1, renamed.kept, async () => now, later)).toBe(false)
 		expect(renamed.did).toEqual(["get", "clear", "set"])
-		expect(renamed.value()).toEqual(now)
+		expect(renamed.value()).toEqual({ at: later, links: now })
 
-		const added = memory({ 2: "b" })
-		expect(await unchanged(1, added.kept, async () => now)).toBe(false)
+		const added = memory({ at, links: { 2: "b" } })
+		expect(await unchanged(1, added.kept, async () => now, later)).toBe(false)
 		expect(added.did).toEqual(["get", "clear", "set"])
+
+		// something remembered that isn't a tree is as nothing remembered
+		const odd = memory({ 1: "a" })
+		expect(await unchanged(1, odd.kept, async () => now, later)).toBe(false)
+		expect(odd.did).toEqual(["get", "set"])
 	})
 
 	test("a tree that can't be read: changed, and what's remembered is forgotten", async () => {
-		const { kept, did, value } = memory({ 1: "a" })
-		expect(await unchanged(1, kept, async () => undefined)).toBe(false)
+		const { kept, did, value } = memory({ at, links: { 1: "a" } })
+		expect(await unchanged(1, kept, async () => undefined, later)).toBe(false)
 		expect(
 			await unchanged(1, kept, async () => {
 				throw new Error("down")

@@ -21,6 +21,16 @@ export type Kept = {
 /** Every link by story id, as a short name for all it says: name, slugs, place, position */
 export type Links = Record<string, string>
 
+/** What's remembered: the tree, and when it was read */
+type Remembered = { at: number; links: Links }
+
+/**
+ * How long a tree just remembered goes untrusted. It was read as one story's publish was
+ * handled, and may already hold what another's changed, whose own publish is still on its way:
+ * that one must find its link changed, not as remembered.
+ */
+const SETTLING = 60_000
+
 /** The most pages of links read, a thousand to a page; a space past that isn't remembered */
 const PAGES = 5
 
@@ -73,21 +83,29 @@ export async function tree(
  * publish kept from the pages that link to it; anything unknown, unreadable or new says changed.
  * Remembers the tree as it is now when it isn't already.
  */
-export async function unchanged(id: number, kept: Kept, read: () => Promise<Links | undefined>) {
+export async function unchanged(
+	id: number,
+	kept: Kept,
+	read: () => Promise<Links | undefined>,
+	now = Date.now()
+) {
 	const fresh = await read().catch(() => undefined)
 	if (!fresh) {
 		await kept.clear().catch(() => {})
 		return false
 	}
-	const before = await kept.get().catch(() => undefined)
-	const known = before && typeof before === "object" && !Array.isArray(before)
-	const was = known ? (before as Links)[id] : undefined
-	const now = fresh[id]
-	if (typeof was === "string" && was === now) return true
+	const before = (await kept.get().catch(() => undefined)) as Partial<Remembered> | undefined
+	const known =
+		!!before && typeof before.at === "number" && !!before.links && typeof before.links === "object"
+	const settled = known && now - before.at! >= SETTLING
+	const was = settled ? before.links![id] : undefined
+	if (typeof was === "string" && was === fresh[id]) return true
+	// one still settling is left as it is, so a run of publishes doesn't keep it from settling
+	if (known && !settled && before.links![id] === fresh[id]) return false
 	try {
 		// elsewhere it may still say what this publish just changed
 		if (known) await kept.clear()
-		await kept.set(fresh)
+		await kept.set({ at: now, links: fresh } satisfies Remembered)
 	} catch (e) {
 		console.error("storyloco: the link tree couldn't be remembered", e)
 	}

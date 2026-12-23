@@ -964,6 +964,7 @@ describe("stories: a publish purges the pages that show the story", () => {
 		const calls: Array<Array<string>> = []
 		const handle = cache({
 			tag: "site",
+			stories: true,
 			purge: { invalidate: (tags) => void calls.push(tags), settle: 0 },
 		})
 		const told = (body: Record<string, unknown>) =>
@@ -1004,6 +1005,32 @@ describe("stories: a publish purges the pages that show the story", () => {
 		cache({})
 	})
 
+	test("a site that purges a CDN of its own keeps the one tag, unless it asks for more", async () => {
+		const calls: Array<Array<string>> = []
+		const handle = cache({ purge: { invalidate: (tags) => void calls.push(tags), settle: 0 } })
+		const { headers } = await handle({
+			event: visit("/"),
+			resolve: () => whole(),
+		} as unknown as Input)
+		expect(headers.get("vercel-cache-tag")).toBe(TAG)
+		await handle({
+			event: visit(PURGE_PATH, {
+				init: {
+					method: "POST",
+					body: JSON.stringify({
+						action: "published",
+						story_id: 7,
+						story_uuid: "u7",
+						full_slug: "a",
+					}),
+				},
+			}),
+			resolve: () => html(),
+		} as unknown as Input)
+		expect(calls).toEqual([[TAG]])
+		cache({})
+	})
+
 	test("with the link tree remembered, a publish that changes no link leaves the pages that link alone", async () => {
 		const calls: Array<Array<string>> = []
 		let remembered: unknown
@@ -1017,6 +1044,7 @@ describe("stories: a publish purges the pages that show the story", () => {
 		try {
 			const handle = cache({
 				tag: "site",
+				stories: true,
 				purge: {
 					invalidate: (tags) => void calls.push(tags),
 					settle: 0,
@@ -1046,7 +1074,14 @@ describe("stories: a publish purges the pages that show the story", () => {
 			expect(calls[0]).toContain("site-links")
 			expect(did).toEqual(["set"])
 
-			// the next, the link as it was: what shows the story, and not what only links to it
+			// the next straight after, while the tree settles: still as if it had
+			calls.length = 0
+			await told(publish)
+			expect(calls[0]).toContain("site-n7")
+			const settle = () => ((remembered as { at: number }).at -= 60_000)
+			settle()
+
+			// one once it has, the link as it was: what shows the story, and not what only links to it
 			calls.length = 0
 			await told(publish)
 			expect(calls[0]).toContain("site-s7")
@@ -1061,6 +1096,10 @@ describe("stories: a publish purges the pages that show the story", () => {
 			await told(publish)
 			expect(calls[0]).toContain("site-n7")
 			expect(did).toEqual(["clear", "set"])
+			settle()
+			calls.length = 0
+			await told(publish)
+			expect(calls[0]).not.toContain("site-n7")
 
 			// anything that purges the lot forgets the tree, so the next publish starts over
 			did.length = 0
@@ -1075,6 +1114,7 @@ describe("stories: a publish purges the pages that show the story", () => {
 			// and never remembered where a site says not to
 			cache({
 				tag: "site",
+				stories: true,
 				purge: { invalidate: (tags) => void calls.push(tags), settle: 0, remember: false },
 			})
 			calls.length = 0

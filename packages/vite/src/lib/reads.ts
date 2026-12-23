@@ -138,6 +138,17 @@ function note(into: Reads, path: string, params: Params, answer: unknown, failed
 		}
 		const under = typeof params.starts_with === "string" ? params.starts_with : ""
 		if (!under.endsWith("/")) return void into.tags.add(LISTS)
+		// in another language the slugs asked by and answered with may be that language's, and a
+		// publish says the default one's: such a list is any publish's
+		const stories_read = (data as { stories?: unknown } | undefined)?.stories
+		const translated =
+			(typeof params.language === "string" && params.language !== "default") ||
+			(Array.isArray(stories_read) &&
+				stories_read.some((story: { lang?: unknown } | null) => {
+					const lang = story?.lang
+					return typeof lang === "string" && lang !== "default"
+				}))
+		if (translated) return void into.tags.add(LISTS)
 		into.tags.add(`w${short(under)}`)
 		into.under.add(under)
 		// what's under the folder is covered; what those stories link to elsewhere isn't
@@ -156,6 +167,8 @@ function note(into: Reads, path: string, params: Params, answer: unknown, failed
 			}
 
 		const under = typeof params.starts_with === "string" ? params.starts_with : ""
+		if (typeof params.language === "string" && params.language !== "default")
+			return void into.tags.add(LINKS)
 		// links say a story's name and where it is, not what's in it: `v`, `d` and `links` are
 		// reached only by a publish that changes one of those
 		if (under.endsWith("/")) {
@@ -205,6 +218,14 @@ function stories(into: Reads, data: unknown, params: Params) {
 			// with its content, the story; without, a link resolved to it: its name and address
 			into.tags.add(`${node.content && typeof node.content === "object" ? "s" : "n"}${node.id}`)
 			if (typeof slug === "string") into.slugs.set(node.id, slug)
+			// the stories it's grouped with, another language's say, come by name and address
+			// alone and with no uuid: links to them, for a page that shows where the others are
+			if (Array.isArray(node.alternates))
+				for (const other of node.alternates as Array<{ id?: unknown; full_slug?: unknown }>)
+					if (typeof other?.id === "number") {
+						into.tags.add(`n${other.id}`)
+						if (typeof other.full_slug === "string") into.slugs.set(other.id, other.full_slug)
+					}
 		}
 		if (
 			links &&

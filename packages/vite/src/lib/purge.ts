@@ -168,10 +168,17 @@ function purged_for(
 		// deferred by this, as a whole, below: the purge within it isn't to defer itself
 		return purged({ ...how, invalidate, defer: () => {}, tags: reached(event, tag, !same) })
 	})()
-	const later = how.defer ?? site_purge.defer ?? context?.waitUntil?.bind(context)
+	const later = how.defer ?? site_purge.defer ?? context?.waitUntil?.bind(context) ?? held()
 	later?.(work.catch((e) => console.error("storyloco: purge failed", e)))
 	return work
 }
+
+/**
+ * A host's own way to keep work going once the request is answered, left here as `host` is:
+ * a Worker's `waitUntil`, without which a purge begun as a response is sent is dropped.
+ */
+const held = () =>
+	(globalThis as unknown as Record<symbol, PurgeOptions["defer"]>)[Symbol.for("storyloco/defer")]
 
 /** The most tags one call to invalidate is given */
 const MOST = 16
@@ -197,10 +204,13 @@ export function purged(
 	if (!run) return Promise.resolve(false)
 	// everything purged, the pages that link to a story among it: the tree's remembered afresh
 	const whole = site_purge.tags?.[0] ?? TAG
-	if (site_purge.stories && tags.includes(whole))
-		void remembered(whole)
-			?.clear()
-			.catch((e) => console.error("storyloco: forgetting the links failed", e))
+	// part of the work below, so whatever holds the request for the purge holds it for this too
+	const forgotten =
+		site_purge.stories && tags.includes(whole)
+			? remembered(whole)
+					?.clear()
+					.catch((e) => console.error("storyloco: forgetting the links failed", e))
+			: undefined
 
 	const due = Date.now() + settle
 	let entry = waiting
@@ -234,8 +244,8 @@ export function purged(
 			for (let at = 0; at < tags.length; at += MOST) await run(tags.slice(at, at + MOST))
 		})()
 	}
-	const work = entry.done.then(() => true)
-	const later = defer ?? context?.waitUntil?.bind(context)
+	const work = Promise.all([entry.done, forgotten]).then(() => true)
+	const later = defer ?? context?.waitUntil?.bind(context) ?? held()
 	later?.(work.catch((e) => console.error("storyloco: purge failed", e)))
 	return work
 }

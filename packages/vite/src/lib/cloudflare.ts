@@ -29,6 +29,9 @@ const CLOUDFLARE_POLICY = "cloudflare-cdn-cache-control"
 /** Where `purge.ts` finds a host's own way to purge, with nothing to set up */
 const PURGE = Symbol.for("storyloco/purge")
 
+/** Where `purge.ts` finds a host's own way to keep work going past the response */
+const DEFER = Symbol.for("storyloco/defer")
+
 type Purging = { purge: (how: { tags: Array<string> }) => Promise<unknown> }
 type Context = {
 	exports: Record<string, { fetch: (request: Request, init?: object) => Promise<Response> }>
@@ -52,6 +55,16 @@ export function cached(site: Site, keys?: Array<Key>, options?: GatewayOptions) 
 		ctx: unknown
 	}) {
 		async fetch(request: Request) {
+			// the latest request's, which is this one or one as live: a purge begun in a request
+			// that has since answered, an editor's publish say, is held by it
+			const ctx = this.ctx as { waitUntil?: (work: Promise<unknown>) => void }
+			;(globalThis as Record<symbol, unknown>)[DEFER] = (work: Promise<unknown>) => {
+				try {
+					ctx.waitUntil?.(work)
+				} catch {
+					// a request already over can't hold it, and nothing else here can
+				}
+			}
 			const response = await site.fetch(request, this.env, this.ctx)
 			const tag = response.headers.get(TAGGED)
 			const stated = STATED.some((name) => response.headers.has(name))

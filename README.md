@@ -923,6 +923,11 @@ Getting the most from it:
    storyloco({ cache: { stories: false } })
    ```
 
+- **A site that purges a CDN of its own** (`purge.invalidate`) keeps the one tag, as its CDN
+  was set up for, until it asks for more with `stories: true`: each response then carries
+  several tags, comma-separated in `vercel-cache-tag`, for the CDN to be given.
+- **A list in another language** (`language`, or a language's folder in `starts_with`) is
+  purged by every publish: its slugs may be that language's, and a publish names the default's.
 - **It goes by `AsyncLocalStorage`** to tell one request's reads from another's, which Node,
   Vercel and Cloudflare Workers (`nodejs_compat`) have. Without it every page is purged by any
   publish.
