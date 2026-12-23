@@ -8,7 +8,8 @@ import type { ISbStoryData } from "storyblok-js-client"
 
 /**
  * How long a client reads at the cache version it has before asking Storyblok for the current one.
- * A publish shows within this long, on every server; reads in between come from the CDN's cache.
+ * A publish shows within this long, on every server; reads in between come from the CDN's cache,
+ * and the asking is one read's to do, not every read's (`recheck.ts`).
  */
 export const RECHECK = 5_000
 

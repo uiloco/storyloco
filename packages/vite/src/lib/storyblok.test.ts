@@ -197,6 +197,24 @@ describe("cache version", () => {
 		expect(asked[1]).toBe("111")
 		expect(asked[2]).not.toBe("111")
 	})
+
+	test("a render's reads go out together, and only one of them without it", async () => {
+		const asked: Array<string | null> = []
+		const client = new StoryblokClient({
+			token: "recheck-together",
+			api: {
+				fetch: (async (url: string) => {
+					asked.push(new URL(url).searchParams.get("cv"))
+					await new Promise((done) => setTimeout(done, 5))
+					return Response.json({ story: {}, cv: 222 })
+				}) as unknown as typeof fetch,
+			},
+		})
+		await Promise.all(
+			["a", "b", "c"].map((slug) => client.get(`cdn/stories/${slug}`, { version: "published" }))
+		)
+		expect(asked).toEqual([null, "222", "222"])
+	})
 })
 
 describe("api", () => {

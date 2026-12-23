@@ -727,18 +727,73 @@ own address doesn't carry the page's `?_storyblok…`, and a browser that blocks
 cookies keeps no preview cookie in the editor's frame, so the middleware reads the page's address
 from the header SvelteKit sends it in.
 
-The middleware also takes tracking parameters off a read before the CDN looks it up: `?gclid=…`,
-`?fbclid=…`, `?utm_source=…` and the rest of `TRACKING`. No page is rendered any differently for
-them, but each click's own value is an address nothing was cached under, so every ad click and
-campaign link was a fresh render, and a fresh read of every story on the page. The browser's
-address keeps them, so analytics on the page reads them as before; the site's server no longer
-sees them. A site whose server does read them passes its own list, or none:
+A link from an ad or a campaign carries tracking parameters, `?gclid=…`, `?fbclid=…`,
+`?utm_source=…` and the rest of `TRACKING`. No page is rendered any differently for them, but each
+click's own value is an address nothing was cached under, so every one was a fresh render, and a
+fresh read of every story on the page. The middleware answers such a link with the copy everyone
+shares instead. The browser's address keeps the parameters, so analytics on the page reads them as
+before; the site's server no longer sees them.
+
+How it does that depends on the CDN, which `answer` says:
+
+- `'fetch'`, the default, is for a CDN that keeps a response under the address the visitor asked
+  for, whatever a rewrite says. Vercel's does, and its cache keys can't be changed. The middleware
+  asks for the page itself by its clean address, a request the CDN answers from its cache, and
+  hands that back. Only a response the `cache` hook shared is handed on: a page that's the
+  visitor's own, one with a policy of its own, a redirect or a failure is rendered for them as it
+  always was. An editor's or a preview's request is never asked for this way.
+- `'rewrite'` only moves the request onto the clean address, for a CDN that keys on where a
+  request was rewritten to. On Vercel it saves nothing.
 
 ```ts
 import { TRACKING, middleware } from 'storyloco/middleware'
 
-export default middleware(undefined, { tracking: [...TRACKING, 'campaign'] }) // or `tracking: false`
+// the site's own campaign parameter too; `tracking: false` leaves every address as it came
+export default middleware(undefined, { tracking: [...TRACKING, 'campaign'] })
 ```
+
+Vercel's CDN keeps a copy per region, and the middleware asks from the region the site's
+functions run in, so a page can be rendered once for visitors nearby and once more for links
+with tracking parameters. Vercel's ISR also ignores parameters a route doesn't list, but it
+keeps whatever a function answers, a draft or a response that sets a cookie included, and
+nothing in the response or the middleware can stop it. It isn't safe under an editor, so
+storyloco doesn't offer it.
+
+#### On Cloudflare
+
+A Worker has a cache of its own, [Workers Cache](https://developers.cloudflare.com/workers/cache/),
+and unlike Vercel's it lets the Worker choose the key. `cached` wraps the Cloudflare adapter and
+does what the middleware does there, with no middleware file and nothing to add to
+`cloudflare.config.ts`:
+
+```ts
+// vite.config.ts
+import adapter from '@sveltejs/adapter-cloudflare'
+import { cached } from 'storyloco/vite'
+
+sveltekit({ adapter: cached(adapter()) })
+```
+
+The Worker it builds is two entrypoints: a gateway every request reaches, and the site behind
+the cache. What the `cache` hook shares is kept, a link with tracking parameters is kept under
+its page's key, so it's a hit with nothing asked for twice, and an editor's request, a
+preview's and every write go past the cache altogether. A publish purges it, through the same
+webhook at `/__storyloco/purge`, with nothing to set up.
+
+```ts
+import { TRACKING } from 'storyloco/middleware'
+
+cached(adapter(), {
+	// each location a cached copy of its own, as `chosen` gives it in middleware
+	keys: [{ cookie: 'location', shared: 'all' }],
+	// the site's own campaign parameter too; `false` keeps every parameter in the key
+	tracking: [...TRACKING, 'campaign']
+})
+```
+
+Two things differ from Vercel. Cloudflare doesn't serve a stale copy while a fresh one is
+rendered, so the first visitor after `keep` runs out waits for the render. And each deploy
+starts with an empty cache, unless `cross_version_cache` is turned on for the Worker.
 
 The `editor` hook keeps an editor's responses out of caches and takes `_storyloco` back off
 `event.url`, and the `version` hook keeps a preview going on a cookie. For cookies of the site's own, like a shop's customers, export
@@ -808,6 +863,74 @@ The purge waits a few seconds, as long as a warm server can go on reading the co
 last saw, so a page rendered the instant a publish lands isn't cached as the old one. On Vercel the
 webhook is answered at once and purged after, so a purge that fails shows in the site's log
 rather than Storyblok's.
+
+**A publish purges only the pages that show the story.** Each shared response is tagged with
+what it read through the client while it rendered: every story, the stories resolved into it as
+links and relations, and the folder a list is of. A publish purges the tags it reaches and leaves
+the rest cached, so the pages nobody changed aren't rendered again, nor their content asked of
+Storyblok again. There's nothing to set up.
+
+| A page that read                                                 | is purged by a publish of                    |
+| ---------------------------------------------------------------- | -------------------------------------------- |
+| a story, or one related to it (`resolve_relations`)              | that story                                   |
+| a link to a story (`resolve_links`), or the links under a folder | that story, when its name or address changed |
+| a link or relation to a story that isn't published               | that story, when it is                       |
+| a slug with no story at it                                       | a story at that slug                         |
+| a list of stories with `starts_with: "news/"`                    | anything under `news/`                       |
+| a list of named stories (`by_uuids`, `by_ids`, `by_slugs`)       | one of them                                  |
+| any other list of stories                                        | any story                                    |
+
+**A menu doesn't make every publish purge every page.** A page that links to a story shows its
+name and where it is, not what's in it, and most publishes change neither. So the link tree is
+remembered between publishes, and one that leaves a story's link as it was purges the pages that
+show the story and leaves alone the ones that only link to it: every page, for a story in the
+menu. On Vercel it's kept in the Runtime Cache, with nothing to set up. It costs one read of
+`cdn/links` a publish, and it's safe to lose: with nothing remembered, or anything unsure, a
+publish purges those pages too. Elsewhere, say where to keep it, a KV key on Cloudflare say:
+
+```ts
+storyloco({
+	cache: {
+		purge: {
+			remember: {
+				get: () => env.KV.get('links', 'json'),
+				set: links => env.KV.put('links', JSON.stringify(links)),
+				clear: () => env.KV.delete('links')
+			}
+		}
+	}
+})
+```
+
+A publish from storyloco's own editor purges the same way. A story moved, unpublished or deleted,
+a datasource, an asset replaced and a release still purge everything. So does a page whose reads
+couldn't all be seen: one that streams, or that read nothing through the client at all.
+`x-storyloco-tags` on a response says what it was tagged with, or why any publish purges it.
+
+Getting the most from it:
+
+- **What every page reads of a story's content, every page is purged by.** A menu of links
+  costs nothing; a menu that reads each linked page's story, for a picture say, makes each of
+  them purge the whole site, and a list of stories no folder bounds, read in the layout, makes
+  every publish do so. `starts_with` with the folder's slash on the end is what bounds one.
+- **It only sees reads made through the client, while the page renders.** Content fetched from
+  Storyblok another way, or kept in a variable from an earlier request, isn't seen, and the page
+  outlives a change to it by `keep`. So does a story read to find _other_ stories by (a list
+  filtered on a field of it). A site that does either turns it off, and every publish purges
+  every page, as before 3.6:
+
+   ```ts
+   storyloco({ cache: { stories: false } })
+   ```
+
+- **A site that purges a CDN of its own** (`purge.invalidate`) keeps the one tag, as its CDN
+  was set up for, until it asks for more with `stories: true`: each response then carries
+  several tags, comma-separated in `vercel-cache-tag`, for the CDN to be given.
+- **A list in another language** (`language`, or a language's folder in `starts_with`) is
+  purged by every publish: its slugs may be that language's, and a publish names the default's.
+- **It goes by `AsyncLocalStorage`** to tell one request's reads from another's, which Node,
+  Vercel and Cloudflare Workers (`nodejs_compat`) have. Without it every page is purged by any
+  publish.
 
 **One webhook for the space.** Storyblok plans count webhooks, so this one can stand in for moxy's
 too. Add `&moxy=<key>` to its address, the key from the address of the webhook the Redirects tool

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import handle, {
+import answered, {
 	EDITORS,
 	PREVIEW,
 	TRACKING,
@@ -9,6 +9,13 @@ import handle, {
 	own_key,
 	untracked,
 } from "./middleware.js"
+
+/** Answered at once: nothing in these requests has the middleware ask the CDN for a page */
+const at_once =
+	(handler: (request: Request) => Response | Promise<Response>) => (request: Request) =>
+		handler(request) as Response
+
+const handle = at_once(answered)
 
 const request = (cookie?: string, url = "https://example.com/about") =>
 	new Request(url, { headers: cookie ? { cookie } : {} })
@@ -52,8 +59,12 @@ describe("own_key", () => {
 })
 
 describe("middleware", () => {
-	const run = (handler: (r: Request) => Response, cookie?: string, url?: string) => {
-		const response = handler(request(cookie, url))
+	const run = (
+		handler: (r: Request) => Response | Promise<Response>,
+		cookie?: string,
+		url?: string
+	) => {
+		const response = at_once(handler)(request(cookie, url))
 		return response.headers.get("x-middleware-rewrite") ?? response.headers.get("x-middleware-next")
 	}
 
@@ -86,7 +97,7 @@ describe("middleware", () => {
 describe("a choice kept in a cookie", () => {
 	const location = chosen({ cookie: "location", shared: "all" })
 	const run = (cookie?: string, url?: string, keys = [PREVIEW, EDITORS, location]) => {
-		const response = middleware(keys)(request(cookie, url))
+		const response = at_once(middleware(keys))(request(cookie, url))
 		return response.headers.get("x-middleware-rewrite") ?? response.headers.get("x-middleware-next")
 	}
 
@@ -175,63 +186,199 @@ describe("tracking parameters", () => {
 	const to = (response: Response) => response.headers.get("x-middleware-rewrite")
 	const passed = (response: Response) => response.headers.get("x-middleware-next") === "1"
 
-	test("an ad click or campaign link moves onto the copy everyone shares", () => {
-		expect(to(handle(request(undefined, "https://example.com/about?gclid=abc")))).toBe(
-			"https://example.com/about"
-		)
-		expect(
-			to(handle(request(undefined, "https://example.com/about?fbclid=a&utm_source=x&utm_medium=y")))
-		).toBe("https://example.com/about")
-		expect(
-			to(
-				handle(request(undefined, "https://example.com/?__hstc=1&_hsenc=2&gad_source=1&hsa_cam=3"))
-			)
-		).toBe("https://example.com/")
+	/** A CDN in front of the site: every page shared, but `/account`, `/sitemap.xml`, `/old` and `/down` */
+	function cdn() {
+		const asked: Array<Request> = []
+		const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+			const request = new Request(input, init)
+			asked.push(request)
+			const { pathname } = new URL(request.url)
+			if (pathname === "/down") throw new Error("no answer")
+			if (pathname === "/old")
+				return new Response(null, { status: 308, headers: { location: "/new" } })
+			const decided =
+				pathname === "/account"
+					? "private; read cookie session"
+					: pathname === "/sitemap.xml"
+						? "own policy"
+						: pathname === "/nowhere"
+							? "shared; not found"
+							: "shared"
+			return new Response(`<p>${pathname}</p>`, {
+				status: pathname === "/nowhere" ? 404 : 200,
+				headers: {
+					"x-storyloco-cache": decided,
+					"content-type": "text/html",
+					"content-encoding": "br",
+					"content-length": "999",
+					"x-vercel-cache": "HIT",
+				},
+			})
+		}) as typeof globalThis.fetch
+		return { asked, fetch }
+	}
+
+	const get = (url: string, headers: Record<string, string> = {}, method = "GET") =>
+		new Request(url, { method, headers })
+
+	test("an ad click or campaign link is answered with the copy everyone shares", async () => {
+		const { asked, fetch } = cdn()
+		const handle = middleware(undefined, { fetch })
+		const response = await handle(get("https://example.com/about?gclid=abc&utm_source=x"))
+
+		expect(asked.map((request) => request.url)).toEqual(["https://example.com/about"])
+		expect(response.status).toBe(200)
+		expect(await response.text()).toBe("<p>/about</p>")
+		expect(response.headers.get("content-type")).toBe("text/html")
+		expect(response.headers.get("x-vercel-cache")).toBe("HIT")
+		// the body was decoded on the way, so what it came as is gone
+		expect(response.headers.has("content-encoding")).toBe(false)
+		expect(response.headers.has("content-length")).toBe(false)
+		expect(to(response)).toBeNull()
 	})
 
-	test("the address's own parameters stay, in their order", () => {
+	test("every kind of them, and the address's own parameters stay in their order", async () => {
+		const { asked, fetch } = cdn()
+		const handle = middleware(undefined, { fetch })
+		await handle(get("https://example.com/?__hstc=1&_hsenc=2&gad_source=1&hsa_cam=3&fbclid=4"))
+		await handle(get("https://example.com/search?q=cable&gclid=abc&page=2"))
+		await handle(get("https://example.com/a/__data.json?x-sveltekit-invalidated=01&gclid=a"))
+
+		expect(asked.map((request) => request.url)).toEqual([
+			"https://example.com/",
+			"https://example.com/search?q=cable&page=2",
+			"https://example.com/a/__data.json?x-sveltekit-invalidated=01",
+		])
+	})
+
+	test("what the copy is kept under is passed on, and nothing that says who's asking", async () => {
+		const { asked, fetch } = cdn()
+		const handle = middleware(undefined, { fetch })
+		await handle(
+			get(
+				"https://example.com/about?gclid=abc",
+				{
+					accept: "text/html",
+					"accept-encoding": "br",
+					cookie: "theme=dark",
+					"user-agent": "a browser",
+					"x-forwarded-for": "203.0.113.9",
+					"accept-language": "en-GB",
+				},
+				"HEAD"
+			)
+		)
+
+		const [inner] = asked
+		expect(inner.method).toBe("HEAD")
+		expect(inner.headers.get("accept")).toBe("text/html")
+		// the runtime's `fetch` decodes the body, so it says what it can decode
+		expect(inner.headers.has("accept-encoding")).toBe(false)
+		expect(inner.headers.get("cookie")).toBe("theme=dark")
+		expect(inner.headers.get("x-storyloco-fetching")).toBe("1")
+		expect(inner.headers.has("user-agent")).toBe(false)
+		expect(inner.headers.has("x-forwarded-for")).toBe(false)
+		expect(inner.headers.has("accept-language")).toBe(false)
+	})
+
+	test("a page that isn't there is answered the same way, when it's shared", async () => {
+		const { fetch } = cdn()
+		const response = await middleware(undefined, { fetch })(
+			get("https://example.com/nowhere?gclid=a")
+		)
+		expect(response.status).toBe(404)
+		expect(await response.text()).toBe("<p>/nowhere</p>")
+	})
+
+	test("what isn't shared is rendered for the visitor, without the parameters", async () => {
+		const { asked, fetch } = cdn()
+		const handle = middleware(undefined, { fetch })
+		// theirs alone, a policy of the site's own, a redirect, and no answer at all
+		for (const path of ["/account", "/sitemap.xml", "/old", "/down"]) {
+			const response = await handle(get(`https://example.com${path}?gclid=abc&q=1`))
+			expect(to(response)).toBe(`https://example.com${path}?q=1`)
+			expect(response.body).toBeNull()
+		}
+		expect(asked.length).toBe(4)
+	})
+
+	test("an address with none of them passes through, unasked", () => {
+		const { asked, fetch } = cdn()
+		const handle = middleware(undefined, { fetch })
+		expect(passed(handle(request()) as Response)).toBe(true)
 		expect(
-			to(handle(request(undefined, "https://example.com/search?q=cable&gclid=abc&page=2")))
-		).toBe("https://example.com/search?q=cable&page=2")
+			passed(handle(get("https://example.com/search?q=utm_source&ref=gclid")) as Response)
+		).toBe(true)
+		// a name that only starts like one
+		expect(passed(handle(get("https://example.com/?gclidx=1&utmost=2")) as Response)).toBe(true)
+		expect(asked.length).toBe(0)
+	})
+
+	test("an editor or a preview keeps a key of their own, without them, and nothing is asked for", () => {
+		const { asked, fetch } = cdn()
+		const handle = middleware(undefined, { fetch })
+		expect(
+			to(handle(request("sl_editor=x", "https://example.com/about?gclid=abc")) as Response)
+		).toBe("https://example.com/about?_storyloco=1")
 		expect(
 			to(
 				handle(
-					request(undefined, "https://example.com/a/__data.json?x-sveltekit-invalidated=01&gclid=a")
-				)
+					request("sl_editor=x", "https://example.com/about?_storyloco=1&gclid=abc")
+				) as Response
 			)
-		).toBe("https://example.com/a/__data.json?x-sveltekit-invalidated=01")
-	})
-
-	test("an address with none of them passes through", () => {
-		expect(passed(handle(request()))).toBe(true)
+		).toBe("https://example.com/about?_storyloco=1")
 		expect(
-			passed(handle(request(undefined, "https://example.com/search?q=utm_source&ref=gclid")))
-		).toBe(true)
-		// a name that only starts like one
-		expect(passed(handle(request(undefined, "https://example.com/?gclidx=1&utmost=2")))).toBe(true)
-	})
-
-	test("an editor keeps their own key, without them", () => {
-		expect(to(handle(request("sl_editor=x", "https://example.com/about?gclid=abc")))).toBe(
+			to(handle(request("storyblok_preview=1", "https://example.com/about?gclid=abc")) as Response)
+		).toBe("https://example.com/about?_storyblok=1")
+		// typed by hand, with no cookie
+		expect(to(handle(get("https://example.com/about?_storyloco=1&gclid=abc")) as Response)).toBe(
 			"https://example.com/about?_storyloco=1"
 		)
-		expect(
-			to(handle(request("sl_editor=x", "https://example.com/about?_storyloco=1&gclid=abc")))
-		).toBe("https://example.com/about?_storyloco=1")
+		expect(asked.length).toBe(0)
+	})
+
+	test("a visitor's choice is asked for by its own copy", async () => {
+		const { asked, fetch } = cdn()
+		const handle = middleware([PREVIEW, EDITORS, chosen({ cookie: "location", shared: "all" })], {
+			fetch,
+		})
+		const response = await handle(request("location=woking", "https://example.com/about?gclid=abc"))
+
+		expect(asked.map((request) => request.url)).toEqual([
+			"https://example.com/about?_location=woking",
+		])
+		expect(asked[0].headers.get("cookie")).toBe("location=woking")
+		expect(await response.text()).toBe("<p>/about</p>")
+	})
+
+	test("the middleware's own request is never answered by asking again", () => {
+		const { asked, fetch } = cdn()
+		const handle = middleware(undefined, { fetch })
+		const inner = get("https://example.com/about?gclid=abc", { "x-storyloco-fetching": "1" })
+		expect(to(handle(inner) as Response)).toBe("https://example.com/about")
+		expect(asked.length).toBe(0)
 	})
 
 	test("only reads: a post keeps its address", () => {
+		const { asked, fetch } = cdn()
 		const post = new Request("https://example.com/?/send&gclid=abc", { method: "POST" })
-		expect(passed(handle(post))).toBe(true)
+		expect(passed(middleware(undefined, { fetch })(post) as Response)).toBe(true)
 		expect(untracked(post)).toBeNull()
+		expect(asked.length).toBe(0)
 	})
 
-	test("a site's own list, or none", () => {
-		const own = middleware(undefined, { tracking: [...TRACKING, "campaign"] })
-		expect(to(own(request(undefined, "https://example.com/?campaign=x&gclid=y&q=z")))).toBe(
-			"https://example.com/?q=z"
+	test("a site's own list, a rewrite alone, or none", async () => {
+		const { asked, fetch } = cdn()
+		const own = middleware(undefined, { tracking: [...TRACKING, "campaign"], fetch })
+		await own(get("https://example.com/?campaign=x&gclid=y&q=z"))
+		expect(asked.map((request) => request.url)).toEqual(["https://example.com/?q=z"])
+
+		const rewrite = middleware(undefined, { answer: "rewrite", fetch })
+		expect(to(rewrite(get("https://example.com/about?gclid=y")) as Response)).toBe(
+			"https://example.com/about"
 		)
-		const off = middleware(undefined, { tracking: false })
-		expect(passed(off(request(undefined, "https://example.com/?gclid=y")))).toBe(true)
+		const off = middleware(undefined, { tracking: false, fetch })
+		expect(passed(off(get("https://example.com/?gclid=y")) as Response)).toBe(true)
+		expect(asked.length).toBe(1)
 	})
 })

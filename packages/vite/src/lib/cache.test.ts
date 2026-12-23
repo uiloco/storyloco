@@ -6,11 +6,13 @@ import {
 	PURGE_PATH,
 	SHARED,
 	TAG,
+	TAGS,
 	cache,
 	choice,
 	content_read,
 	purge,
 	purged,
+	purged_after,
 	remote_name,
 	shareable,
 	signed_by_storyblok,
@@ -18,6 +20,7 @@ import {
 	uncached,
 	verdict,
 } from "./cache.js"
+import { StoryblokClient } from "./storyblok.svelte"
 
 const SITE = "https://example.com"
 
@@ -251,8 +254,10 @@ describe("cache", () => {
 	test("shares a published page, tagged for a purge, and says so", async () => {
 		const headers = await run(cache())
 		expect(headers.get("cache-control")).toBe(SHARED)
-		expect(headers.get("vercel-cache-tag")).toBe(TAG)
+		// its own tag, for a purge of everything, and one for what it read: nothing here, so any publish
+		expect(headers.get("vercel-cache-tag")).toBe(`${TAG},${TAG}-any`)
 		expect(headers.get(EXPLAIN)).toBe("shared")
+		expect((await run(cache({ stories: false }))).get("vercel-cache-tag")).toBe(TAG)
 	})
 
 	test("as a hook itself, without being set up", async () => {
@@ -485,7 +490,7 @@ describe("cache", () => {
 	test("the site's own policy, tag, and say", async () => {
 		const headers = await run(cache({ policy: "s-maxage=60", tag: "site" }))
 		expect(headers.get("cache-control")).toBe("s-maxage=60")
-		expect(headers.get("vercel-cache-tag")).toBe("site")
+		expect(headers.get("vercel-cache-tag")).toBe("site,site-any")
 		expect((await run(cache({ tag: false }))).get("vercel-cache-tag")).toBeNull()
 		const refused = await run(cache({ when: () => false }))
 		expect(refused.get("cache-control")).toBeNull()
@@ -754,6 +759,19 @@ describe("purge", () => {
 		expect(await purged()).toBe(false)
 	})
 
+	test("a host that left its own way to purge is purged with it, with nothing set up", async () => {
+		const at = Symbol.for("storyloco/purge")
+		const tags: Array<Array<string>> = []
+		;(globalThis as Record<symbol, unknown>)[at] = (given: Array<string>) => tags.push(given)
+		try {
+			const response = await purge({ settle: 0 })(post(published))
+			expect(response.status).toBe(200)
+			expect(tags).toEqual([["storyloco"]])
+		} finally {
+			delete (globalThis as Record<symbol, unknown>)[at]
+		}
+	})
+
 	test("on Vercel it purges and defers by itself, with nothing installed", async () => {
 		const context = Symbol.for("@vercel/request-context")
 		const calls: Array<unknown> = []
@@ -834,6 +852,277 @@ describe("purge", () => {
 			expect((await response.json()).purged).toBe(false)
 		} finally {
 			console.error = error
+		}
+	})
+})
+
+describe("stories: a publish purges the pages that show the story", () => {
+	type Input = Parameters<ReturnType<typeof cache>>[0]
+	const whole = (body = "<html></html>") =>
+		new Response(body, {
+			headers: { "content-type": "text/html", "content-length": String(body.length) },
+		})
+	/** A client whose Storyblok answers every story with itself, numbered by the last of its slug */
+	const client = (token: string) =>
+		new StoryblokClient({
+			token,
+			api: {
+				fetch: (async (url: string) => {
+					const slug = new URL(url).pathname.replace("/v2/cdn/stories/", "")
+					await new Promise((done) => setTimeout(done, 3))
+					if (slug.endsWith("missing")) return Response.json({}, { status: 404 })
+					const id = Number(slug.split("-").pop())
+					return Response.json({
+						story: { id, uuid: `u${id}`, full_slug: slug, content: {} },
+						cv: 1,
+					})
+				}) as unknown as typeof fetch,
+			},
+		})
+
+	test("a response is tagged with what it read, each request with its own", async () => {
+		const db = client("stories-own")
+		const handle = cache()
+		const render = (slugs: Array<string>) => async () => {
+			for (const slug of slugs) await db.get(`cdn/stories/${slug}`, { version: "published" })
+			return whole()
+		}
+		const [first, second] = await Promise.all([
+			handle({ event: visit("/a"), resolve: render(["layout-1", "a-2"]) } as unknown as Input),
+			handle({ event: visit("/b"), resolve: render(["layout-1", "b-3"]) } as unknown as Input),
+		])
+		expect(first.headers.get("vercel-cache-tag")).toBe(`${TAG},${TAG}-s1,${TAG}-s2`)
+		expect(first.headers.get(TAGS)).toBe("s1 s2")
+		expect(second.headers.get("vercel-cache-tag")).toBe(`${TAG},${TAG}-s1,${TAG}-s3`)
+		cache({})
+	})
+
+	test("one that streams, or read nothing, is purged by any publish", async () => {
+		const db = client("stories-any")
+		const handle = cache()
+		const streamed = await handle({
+			event: visit("/a"),
+			resolve: async () => (await db.get("cdn/stories/a-2", { version: "published" }), html()),
+		} as unknown as Input)
+		expect(streamed.headers.get("vercel-cache-tag")).toBe(`${TAG},${TAG}-any`)
+		expect(streamed.headers.get(TAGS)).toBe("any; still streaming")
+		const nothing = await handle({ event: visit("/a"), resolve: () => whole() } as unknown as Input)
+		expect(nothing.headers.get(TAGS)).toBe("any; nothing read from Storyblok")
+		cache({})
+	})
+
+	test("a page that isn't there is tagged with where it would be", async () => {
+		const db = client("stories-missing")
+		const handle = cache()
+		const response = await handle({
+			event: visit("/news/missing"),
+			resolve: async () => {
+				await db.get("cdn/stories/news/missing", { version: "published" }).catch(() => {})
+				return new Response("no", {
+					status: 404,
+					headers: { "content-type": "text/html", "content-length": "2" },
+				})
+			},
+		} as unknown as Input)
+		expect(response.headers.get("cache-control")).toBe(MISSING)
+		expect(response.headers.get("vercel-cache-tag")).toContain(`${TAG}-f`)
+		cache({})
+	})
+
+	test("off, it's as it was: one tag, and a publish purges it", async () => {
+		const db = client("stories-off")
+		const calls: Array<Array<string>> = []
+		const handle = cache({
+			stories: false,
+			purge: { invalidate: (tags) => void calls.push(tags), settle: 0 },
+		})
+		const response = await handle({
+			event: visit("/a"),
+			resolve: async () => (await db.get("cdn/stories/a-2", { version: "published" }), whole()),
+		} as unknown as Input)
+		expect(response.headers.get("vercel-cache-tag")).toBe(TAG)
+		expect(response.headers.get(TAGS)).toBeNull()
+		await handle({
+			event: visit(PURGE_PATH, {
+				init: {
+					method: "POST",
+					body: JSON.stringify({
+						action: "published",
+						story_id: 2,
+						story_uuid: "u2",
+						full_slug: "a-2",
+					}),
+				},
+			}),
+			resolve: () => html(),
+		} as unknown as Input)
+		expect(calls).toEqual([[TAG]])
+		cache({})
+	})
+
+	test("the webhook purges what the story reaches for a publish, and everything for the rest", async () => {
+		const calls: Array<Array<string>> = []
+		const handle = cache({
+			tag: "site",
+			stories: true,
+			purge: { invalidate: (tags) => void calls.push(tags), settle: 0 },
+		})
+		const told = (body: Record<string, unknown>) =>
+			handle({
+				event: visit(PURGE_PATH, { init: { method: "POST", body: JSON.stringify(body) } }),
+				resolve: () => html(),
+			} as unknown as Input)
+
+		await told({ action: "published", story_id: 7, story_uuid: "u7", full_slug: "events/summer" })
+		expect(calls).toHaveLength(1)
+		expect(calls[0]).toContain("site-s7")
+		expect(calls[0]).toContain("site-any")
+		expect(calls[0]).toContain("site-lists")
+		expect(calls[0]).not.toContain("site")
+
+		for (const event of [
+			{ action: "unpublished", story_id: 7, full_slug: "events/summer" },
+			{ action: "moved", story_id: 7, full_slug: "events/summer" },
+			{ action: "entries_updated" },
+			// a publish that doesn't say which story, or not by uuid
+			{ action: "published" },
+			{ action: "published", story_id: 7, full_slug: "events/summer" },
+		]) {
+			calls.length = 0
+			await told(event)
+			expect(calls).toEqual([["site"]])
+		}
+		// a publish from storyloco's own editor reaches the same, when it knows the story in full
+		calls.length = 0
+		expect(await purged_after({ id: 7, uuid: "u7", full_slug: "events/summer" })).toBe(true)
+		expect(calls[0]).toContain("site-s7")
+		expect(calls[0]).not.toContain("site")
+		for (const story of [undefined, { id: 7 }]) {
+			calls.length = 0
+			expect(await purged_after(story)).toBe(true)
+			expect(calls).toEqual([["site"]])
+		}
+		cache({})
+	})
+
+	test("a site that purges a CDN of its own keeps the one tag, unless it asks for more", async () => {
+		const calls: Array<Array<string>> = []
+		const handle = cache({ purge: { invalidate: (tags) => void calls.push(tags), settle: 0 } })
+		const { headers } = await handle({
+			event: visit("/"),
+			resolve: () => whole(),
+		} as unknown as Input)
+		expect(headers.get("vercel-cache-tag")).toBe(TAG)
+		await handle({
+			event: visit(PURGE_PATH, {
+				init: {
+					method: "POST",
+					body: JSON.stringify({
+						action: "published",
+						story_id: 7,
+						story_uuid: "u7",
+						full_slug: "a",
+					}),
+				},
+			}),
+			resolve: () => html(),
+		} as unknown as Input)
+		expect(calls).toEqual([[TAG]])
+		cache({})
+	})
+
+	test("with the link tree remembered, a publish that changes no link leaves the pages that link alone", async () => {
+		const calls: Array<Array<string>> = []
+		let remembered: unknown
+		const did: Array<string> = []
+		const link = { id: 7, uuid: "u7", slug: "events/summer", name: "Summer" }
+		const asked = globalThis.fetch
+		globalThis.fetch = (async (url: URL | string) => {
+			if (!String(url).startsWith("https://api.storyblok.com/v2/cdn/links")) throw new Error("no")
+			return new Response(JSON.stringify({ links: { u7: link } }), { headers: { total: "1" } })
+		}) as unknown as typeof fetch
+		try {
+			const handle = cache({
+				tag: "site",
+				stories: true,
+				purge: {
+					invalidate: (tags) => void calls.push(tags),
+					settle: 0,
+					token: async () => "token",
+					remember: {
+						get: async () => remembered,
+						set: async (value) => void (did.push("set"), (remembered = value)),
+						clear: async () => void (did.push("clear"), (remembered = undefined)),
+					},
+				},
+			})
+			const told = (body: Record<string, unknown>) =>
+				handle({
+					event: visit(PURGE_PATH, { init: { method: "POST", body: JSON.stringify(body) } }),
+					resolve: () => html(),
+				} as unknown as Input)
+			const publish = {
+				action: "published",
+				story_id: 7,
+				story_uuid: "u7",
+				full_slug: "events/summer",
+			}
+
+			// the first, with nothing remembered: as if the link had changed
+			await told(publish)
+			expect(calls[0]).toContain("site-n7")
+			expect(calls[0]).toContain("site-links")
+			expect(did).toEqual(["set"])
+
+			// the next straight after, while the tree settles: still as if it had
+			calls.length = 0
+			await told(publish)
+			expect(calls[0]).toContain("site-n7")
+			const settle = () => ((remembered as { at: number }).at -= 60_000)
+			settle()
+
+			// one once it has, the link as it was: what shows the story, and not what only links to it
+			calls.length = 0
+			await told(publish)
+			expect(calls[0]).toContain("site-s7")
+			expect(calls[0]).toContain("site-lists")
+			for (const tag of ["site-n7", "site-links", "site"]) expect(calls[0]).not.toContain(tag)
+			expect(calls[0]!.some((tag) => /^site-[vd]/.test(tag))).toBe(false)
+
+			// renamed: everything it reaches again, and what was remembered replaced
+			link.name = "Summer fair"
+			calls.length = 0
+			did.length = 0
+			await told(publish)
+			expect(calls[0]).toContain("site-n7")
+			expect(did).toEqual(["clear", "set"])
+			settle()
+			calls.length = 0
+			await told(publish)
+			expect(calls[0]).not.toContain("site-n7")
+
+			// anything that purges the lot forgets the tree, so the next publish starts over
+			did.length = 0
+			calls.length = 0
+			await told({ action: "unpublished", story_id: 7, full_slug: "events/summer" })
+			expect(calls).toEqual([["site"]])
+			expect(did).toEqual(["clear"])
+			calls.length = 0
+			await told(publish)
+			expect(calls[0]).toContain("site-n7")
+
+			// and never remembered where a site says not to
+			cache({
+				tag: "site",
+				stories: true,
+				purge: { invalidate: (tags) => void calls.push(tags), settle: 0, remember: false },
+			})
+			calls.length = 0
+			await told(publish)
+			expect(calls[0]).toContain("site-n7")
+		} finally {
+			globalThis.fetch = asked
+			cache({})
 		}
 	})
 })

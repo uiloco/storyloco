@@ -6,7 +6,8 @@ import { createAttachmentKey as attach } from "svelte/attachments"
 import { error } from "@sveltejs/kit"
 import { in_place, track } from "./editor/client.js"
 import Block from "./block.svelte"
-import { RECHECK } from "./core.js"
+import { reading } from "./reads.js"
+import { rechecked } from "./recheck.js"
 
 // what a site reads and links with, the same in `storyloco/react`
 export {
@@ -147,25 +148,42 @@ export class StoryblokClient {
 	/** Every API method below goes through here, so callers never `await init()` first. */
 	async #api(): Promise<API> {
 		await this.init()
-		const api = this.#client!
-		// the SDK pins every read to the first cache version it saw, so a warm server never saw a
-		// publish. Forgotten here rather than by a publish webhook, which reaches only one server
-		if (Date.now() - this.#checked > RECHECK) {
-			this.#checked = Date.now()
-			api.clearCacheVersion()
-		}
-		return api
+		return this.#client!
 	}
 
-	/** When the cache version was last forgotten */
-	#checked = Date.now()
+	/**
+	 * A read at Storyblok's cache version. The SDK pins every read to the first version it saw,
+	 * so a warm server never saw a publish; it's forgotten every `RECHECK` rather than by a
+	 * publish webhook, which reaches only one server. One read learns the current one and the
+	 * rest of a render's wait for it, since a read sent without a version is one Storyblok counts.
+	 */
+	async #read<T>(run: (api: API) => Promise<T>): Promise<T> {
+		const api = await this.#api()
+		return this.#rechecked(api, () => run(api))
+	}
+	#rechecked = rechecked()
+
+	/** A read the `cache` hook is told of, so the response says which stories it's made of */
+	#noted<T>(path: string, params: unknown, run: (api: API) => Promise<T>): Promise<T> {
+		const done = reading(path, (params ?? {}) as Record<string, unknown>)
+		const answer = this.#read(run)
+		if (!done) return answer
+		return answer.then(
+			(given) => (done(given), given),
+			(e: unknown) => {
+				done(undefined, e ?? null)
+				throw e
+			}
+		)
+	}
 
 	/** Fetch a single story or collection of stories */
-	get: API["get"] = async (...args) => (await this.#api()).get(...args)
+	get: API["get"] = (...args) => this.#noted(args[0], args[1], (api) => api.get(...args))
 	/** Fetch all stories matching criteria (handles pagination automatically) */
-	getAll: API["getAll"] = async (...args) => (await this.#api()).getAll(...args)
+	getAll: API["getAll"] = (...args) => this.#noted(args[0], args[1], (api) => api.getAll(...args))
 	/** Fetch a specific story by slug */
-	getStory: API["getStory"] = async (...args) => (await this.#api()).getStory(...args)
+	getStory: API["getStory"] = (...args) =>
+		this.#noted(`cdn/stories/${args[0]}`, args[1], (api) => api.getStory(...args))
 	/** Make a POST request to the Storyblok API */
 	post: API["post"] = async (...args) => (await this.#api()).post(...args)
 	/** Make a PUT request to the Storyblok API */
