@@ -870,15 +870,37 @@ links and relations, and the folder a list is of. A publish purges the tags it r
 the rest cached, so the pages nobody changed aren't rendered again, nor their content asked of
 Storyblok again. There's nothing to set up.
 
-| A page that read                                           | is purged by a publish of |
-| ---------------------------------------------------------- | ------------------------- |
-| a story, or one linked or related to it                    | that story                |
-| a link or relation to a story that isn't published         | that story, when it is    |
-| a slug with no story at it                                 | a story at that slug      |
-| a list with `starts_with: "news/"`                         | anything under `news/`    |
-| the link tree's `with_parent`                              | a child of that folder    |
-| a list of named stories (`by_uuids`, `by_ids`, `by_slugs`) | one of them               |
-| any other list, or the whole link tree                     | any story                 |
+| A page that read                                                 | is purged by a publish of                    |
+| ---------------------------------------------------------------- | -------------------------------------------- |
+| a story, or one related to it (`resolve_relations`)              | that story                                   |
+| a link to a story (`resolve_links`), or the links under a folder | that story, when its name or address changed |
+| a link or relation to a story that isn't published               | that story, when it is                       |
+| a slug with no story at it                                       | a story at that slug                         |
+| a list of stories with `starts_with: "news/"`                    | anything under `news/`                       |
+| a list of named stories (`by_uuids`, `by_ids`, `by_slugs`)       | one of them                                  |
+| any other list of stories                                        | any story                                    |
+
+**A menu doesn't make every publish purge every page.** A page that links to a story shows its
+name and where it is, not what's in it, and most publishes change neither. So the link tree is
+remembered between publishes, and one that leaves a story's link as it was purges the pages that
+show the story and leaves alone the ones that only link to it: every page, for a story in the
+menu. On Vercel it's kept in the Runtime Cache, with nothing to set up. It costs one read of
+`cdn/links` a publish, and it's safe to lose: with nothing remembered, or anything unsure, a
+publish purges those pages too. Elsewhere, say where to keep it, a KV key on Cloudflare say:
+
+```ts
+storyloco({
+	cache: {
+		purge: {
+			remember: {
+				get: () => env.KV.get('links', 'json'),
+				set: links => env.KV.put('links', JSON.stringify(links)),
+				clear: () => env.KV.delete('links')
+			}
+		}
+	}
+})
+```
 
 A publish from storyloco's own editor purges the same way. A story moved, unpublished or deleted,
 a datasource, an asset replaced and a release still purge everything. So does a page whose reads
@@ -887,8 +909,9 @@ couldn't all be seen: one that streams, or that read nothing through the client 
 
 Getting the most from it:
 
-- **What every page reads, every page is purged by.** A layout whose menus link to forty pages
-  makes each of them purge the whole site, and a list no folder bounds, read in the layout, makes
+- **What every page reads of a story's content, every page is purged by.** A menu of links
+  costs nothing; a menu that reads each linked page's story, for a picture say, makes each of
+  them purge the whole site, and a list of stories no folder bounds, read in the layout, makes
   every publish do so. `starts_with` with the folder's slash on the end is what bounds one.
 - **It only sees reads made through the client, while the page renders.** Content fetched from
   Storyblok another way, or kept in a variable from an earlier request, isn't seen, and the page

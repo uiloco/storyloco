@@ -22,6 +22,8 @@
 export const ANY = "any"
 /** Purged by every publish: a list that a newly published story could join from anywhere */
 export const LISTS = "lists"
+/** Purged by a publish that changes a story's name or address: the whole link tree was read */
+export const LINKS = "links"
 
 /** The most tags a response carries before it's simply tagged `any`; Vercel takes 128, the site's own among them */
 const MOST = 120
@@ -37,10 +39,12 @@ export type Reads = {
 	ids: Map<string, number>
 	/** Stories referred to by uuid that a read should have brought; whether one did is seen last */
 	wanted: Set<string>
-	/** The folders a list was read of: a publish under one reaches the page by the folder's tag */
+	/** The folders a list of stories was read of: a publish under one reaches the page by the folder's tag */
 	under: Set<string>
-	/** Where each story tagged is, by its tag, to drop the ones a folder's tag already covers */
-	slugs: Map<string, string>
+	/** The folders a list of links was read of: a publish under one that changes a link does */
+	linked: Set<string>
+	/** Where each story seen is, by id, to drop the tags a folder's tag already covers */
+	slugs: Map<number, string>
 	/** `strays` as the request began */
 	strays: number
 }
@@ -54,6 +58,7 @@ export const reads = (): Reads => ({
 	ids: new Map(),
 	wanted: new Set(),
 	under: new Set(),
+	linked: new Set(),
 	slugs: new Map(),
 	strays,
 })
@@ -147,22 +152,24 @@ function note(into: Reads, path: string, params: Params, answer: unknown, failed
 		for (const { id, uuid, slug } of entries)
 			if (typeof id === "number" && typeof uuid === "string") {
 				into.ids.set(uuid, id)
-				if (typeof slug === "string") into.slugs.set(`s${id}`, slug)
+				if (typeof slug === "string") into.slugs.set(id, slug)
 			}
 
 		const under = typeof params.starts_with === "string" ? params.starts_with : ""
+		// links say a story's name and where it is, not what's in it: `v`, `d` and `links` are
+		// reached only by a publish that changes one of those
 		if (under.endsWith("/")) {
-			into.under.add(under)
-			return void into.tags.add(`w${short(under)}`)
+			into.linked.add(under)
+			return void into.tags.add(`v${short(under)}`)
 		}
-		if (params.with_parent === undefined || under) return void into.tags.add(LISTS)
+		if (params.with_parent === undefined || under) return void into.tags.add(LINKS)
 		// a folder's children: named by the folder they share, which a publish's slug gives too
 		const folders = new Set(
 			entries.map(({ slug }) => (typeof slug === "string" ? folder_of(slug) : null))
 		)
 		if (!entries.length && String(params.with_parent) === "0") folders.add("")
 		const [folder] = folders
-		if (folders.size !== 1 || folder == null) return void into.tags.add(LISTS)
+		if (folders.size !== 1 || folder == null) return void into.tags.add(LINKS)
 		return void into.tags.add(`d${short(folder)}`)
 	}
 
@@ -195,8 +202,9 @@ function stories(into: Reads, data: unknown, params: Params) {
 		if (typeof node.id === "number" && typeof node.uuid === "string") {
 			into.ids.set(node.uuid, node.id)
 			const slug = node.full_slug ?? node.slug
-			into.tags.add(`s${node.id}`)
-			if (typeof slug === "string") into.slugs.set(`s${node.id}`, slug)
+			// with its content, the story; without, a link resolved to it: its name and address
+			into.tags.add(`${node.content && typeof node.content === "object" ? "s" : "n"}${node.id}`)
+			if (typeof slug === "string") into.slugs.set(node.id, slug)
 		}
 		if (
 			links &&
@@ -250,33 +258,44 @@ export function tagged(
 	if (!read.tags.size) return any("nothing read from Storyblok")
 	// every publish reaches a list no folder bounds, so nothing else it read tells a publish more
 	if (read.tags.has(LISTS)) return { tags: [LISTS] }
-	// a story under a folder the page read a list of is reached by the folder's tag, whichever
-	// read brought it: a menu of forty pages in four folders is four tags, not forty
-	if (read.under.size)
-		for (const [tag, slug] of read.slugs)
-			for (const under of read.under)
-				if (slug.startsWith(under)) {
-					read.tags.delete(tag)
-					break
-				}
+	// a tag another of the page's already covers is left off: a story under a folder the page
+	// read a list of is reached by the folder's tag, whichever read brought it, so a menu of
+	// forty pages in four folders is four tags, not forty
+	const links = read.tags.has(LINKS)
+	const within = (id: number, folders: Array<Set<string>>) => {
+		const slug = read.slugs.get(id)
+		return slug !== undefined && folders.some((set) => [...set].some((at) => slug.startsWith(at)))
+	}
+	for (const tag of [...read.tags]) {
+		const [, kind, number] = /^([sn])(\d+)$/.exec(tag) ?? []
+		const id = Number(number)
+		const covered = kind
+			? kind === "s"
+				? within(id, [read.under])
+				: links || read.tags.has(`s${id}`) || within(id, [read.under, read.linked])
+			: // the whole tree's links cover a folder's
+				links && /^[vd]/.test(tag)
+		if (covered) read.tags.delete(tag)
+	}
 	if (read.tags.size > MOST) return any("too many stories")
 	return { tags: [...read.tags] }
 }
 
-/** The tags a publish of this story reaches, without the site's own in front */
-export function published(id: number, uuid: string, full_slug: string) {
-	const tags = [
-		ANY,
-		LISTS,
-		`s${id}`,
-		`u${short(uuid)}`,
-		`f${short(full_slug)}`,
-		`d${short(folder_of(full_slug))}`,
-	]
+/**
+ * The tags a publish of this story reaches, without the site's own in front. `links` is whether
+ * its name or address may have changed: when they're known not to have, the pages that only
+ * link to it are left alone.
+ */
+export function published(id: number, uuid: string, full_slug: string, links = true) {
+	const tags = [ANY, LISTS, `s${id}`, `u${short(uuid)}`, `f${short(full_slug)}`]
+	if (links) tags.push(LINKS, `n${id}`, `d${short(folder_of(full_slug))}`)
 	// the path `cdn/stories/<slug>` is read by, which leaves a start page's slash off
 	const bare = full_slug.replace(/\/+$/, "")
 	if (bare !== full_slug) tags.push(`f${short(bare)}`)
-	for (let at = full_slug.indexOf("/"); at !== -1; at = full_slug.indexOf("/", at + 1))
-		tags.push(`w${short(full_slug.slice(0, at + 1))}`)
+	for (let at = full_slug.indexOf("/"); at !== -1; at = full_slug.indexOf("/", at + 1)) {
+		const folder = short(full_slug.slice(0, at + 1))
+		tags.push(`w${folder}`)
+		if (links) tags.push(`v${folder}`)
+	}
 	return tags
 }

@@ -1003,4 +1003,86 @@ describe("stories: a publish purges the pages that show the story", () => {
 		}
 		cache({})
 	})
+
+	test("with the link tree remembered, a publish that changes no link leaves the pages that link alone", async () => {
+		const calls: Array<Array<string>> = []
+		let remembered: unknown
+		const did: Array<string> = []
+		const link = { id: 7, uuid: "u7", slug: "events/summer", name: "Summer" }
+		const asked = globalThis.fetch
+		globalThis.fetch = (async (url: URL | string) => {
+			if (!String(url).startsWith("https://api.storyblok.com/v2/cdn/links")) throw new Error("no")
+			return new Response(JSON.stringify({ links: { u7: link } }), { headers: { total: "1" } })
+		}) as unknown as typeof fetch
+		try {
+			const handle = cache({
+				tag: "site",
+				purge: {
+					invalidate: (tags) => void calls.push(tags),
+					settle: 0,
+					token: async () => "token",
+					remember: {
+						get: async () => remembered,
+						set: async (value) => void (did.push("set"), (remembered = value)),
+						clear: async () => void (did.push("clear"), (remembered = undefined)),
+					},
+				},
+			})
+			const told = (body: Record<string, unknown>) =>
+				handle({
+					event: visit(PURGE_PATH, { init: { method: "POST", body: JSON.stringify(body) } }),
+					resolve: () => html(),
+				} as unknown as Input)
+			const publish = {
+				action: "published",
+				story_id: 7,
+				story_uuid: "u7",
+				full_slug: "events/summer",
+			}
+
+			// the first, with nothing remembered: as if the link had changed
+			await told(publish)
+			expect(calls[0]).toContain("site-n7")
+			expect(calls[0]).toContain("site-links")
+			expect(did).toEqual(["set"])
+
+			// the next, the link as it was: what shows the story, and not what only links to it
+			calls.length = 0
+			await told(publish)
+			expect(calls[0]).toContain("site-s7")
+			expect(calls[0]).toContain("site-lists")
+			for (const tag of ["site-n7", "site-links", "site"]) expect(calls[0]).not.toContain(tag)
+			expect(calls[0]!.some((tag) => /^site-[vd]/.test(tag))).toBe(false)
+
+			// renamed: everything it reaches again, and what was remembered replaced
+			link.name = "Summer fair"
+			calls.length = 0
+			did.length = 0
+			await told(publish)
+			expect(calls[0]).toContain("site-n7")
+			expect(did).toEqual(["clear", "set"])
+
+			// anything that purges the lot forgets the tree, so the next publish starts over
+			did.length = 0
+			calls.length = 0
+			await told({ action: "unpublished", story_id: 7, full_slug: "events/summer" })
+			expect(calls).toEqual([["site"]])
+			expect(did).toEqual(["clear"])
+			calls.length = 0
+			await told(publish)
+			expect(calls[0]).toContain("site-n7")
+
+			// and never remembered where a site says not to
+			cache({
+				tag: "site",
+				purge: { invalidate: (tags) => void calls.push(tags), settle: 0, remember: false },
+			})
+			calls.length = 0
+			await told(publish)
+			expect(calls[0]).toContain("site-n7")
+		} finally {
+			globalThis.fetch = asked
+			cache({})
+		}
+	})
 })

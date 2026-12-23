@@ -1,6 +1,7 @@
 import { RECHECK } from "./core.js"
+import { tree, unchanged, type Kept } from "./links.js"
 import { published } from "./reads.js"
-import { MOXY, env } from "./site.js"
+import { MOXY, env, env_token } from "./site.js"
 
 /*
  * Purging what a site shares when its content changes: after a publish made through storyloco,
@@ -61,6 +62,15 @@ export type PurgeOptions = {
 	 * the rest. Everything else Storyblok reports still purges the lot
 	 */
 	stories?: boolean
+	/**
+	 * Where the link tree is remembered between publishes, so one that changes neither a story's
+	 * name nor where it is leaves alone the pages that only link to it. Vercel's Runtime Cache
+	 * by default, with nothing to set up; elsewhere a `get`, `set` and `clear` over one value,
+	 * a KV key say. `false` for never, and without one a publish purges those pages too
+	 */
+	remember?: Kept | false
+	/** Set by the `cache` hook: the token the link tree is read with; the environment's otherwise */
+	token?: () => Promise<string | undefined>
 	/** The webhook actions that purge; `CHANGES` by default */
 	actions?: ReadonlyArray<string>
 	/**
@@ -79,6 +89,16 @@ export type PurgeOptions = {
 /** What Vercel gives a function for the request it's handling, which `@vercel/functions` wraps */
 type Vercel = {
 	purge?: { invalidateByTag: (tags: string | Array<string>) => Promise<unknown> }
+	cache?: {
+		get: (key: string) => Promise<unknown>
+		set: (
+			key: string,
+			value: unknown,
+			options?: { name?: string; tags?: Array<string>; ttl?: number }
+		) => Promise<unknown>
+		delete: (key: string) => Promise<unknown>
+		expireTag: (tag: string | Array<string>) => Promise<unknown>
+	}
 	waitUntil?: (work: Promise<unknown>) => void
 }
 const vercel = () =>
@@ -94,6 +114,64 @@ const host = () =>
 	(globalThis as unknown as Record<symbol, PurgeOptions["invalidate"]>)[
 		Symbol.for("storyloco/purge")
 	]
+
+/**
+ * Where the link tree is remembered: the site's own, or Vercel's Runtime Cache. That's kept by
+ * region and not for certain, which suits: it's tagged, and expiring the tag forgets it in
+ * every region. Taken while the request is being handled, as Vercel's are that request's.
+ */
+function remembered(tag: string): Kept | undefined {
+	if (site_purge === false || site_purge.remember === false) return
+	if (site_purge.remember) return site_purge.remember
+	const cache = vercel()?.cache
+	if (!cache) return
+	const key = `storyloco/links/${tag}`
+	const kept = `${tag}-kept`
+	return {
+		get: () => cache.get(key),
+		// a month, so one nothing has cleared is read afresh now and then
+		set: (value) => cache.set(key, value, { name: key, tags: [kept], ttl: 30 * 24 * 60 * 60 }),
+		clear: async () => {
+			await cache.expireTag(kept)
+			await cache.delete(key)
+		},
+	}
+}
+
+/**
+ * The purge for an event, with the tags a publish reaches worked out first where responses
+ * carry the stories they read: the link tree is read, to tell whether the story's link changed.
+ * Everything else forgets the tree and purges the lot. What Vercel gives the request is taken
+ * before any of that, while it's still the request's.
+ */
+function purged_for(
+	event: Webhook,
+	how: Pick<PurgeOptions, "invalidate" | "tags" | "settle" | "defer">,
+	stories: boolean | undefined
+) {
+	if (site_purge === false) return Promise.resolve(false)
+	const tag = how.tags?.[0] ?? site_purge.tags?.[0] ?? TAG
+	const kept = stories ? remembered(tag) : undefined
+	const id = Number(event.story_id)
+	// everything, which forgets the tree as it goes
+	if (!stories || !reached(event, tag)) return purged(how)
+	if (!kept) return purged({ ...how, tags: reached(event, tag) })
+	const context = vercel()
+	const invalidate =
+		how.invalidate ??
+		site_purge.invalidate ??
+		context?.purge?.invalidateByTag.bind(context.purge) ??
+		host()
+	const token = site_purge.token ?? (async () => env_token())
+	const work = (async () => {
+		const same = await unchanged(id, kept, async () => tree(await token()))
+		// deferred by this, as a whole, below: the purge within it isn't to defer itself
+		return purged({ ...how, invalidate, defer: () => {}, tags: reached(event, tag, !same) })
+	})()
+	const later = how.defer ?? site_purge.defer ?? context?.waitUntil?.bind(context)
+	later?.(work.catch((e) => console.error("storyloco: purge failed", e)))
+	return work
+}
 
 /** The most tags one call to invalidate is given */
 const MOST = 16
@@ -117,6 +195,12 @@ export function purged(
 	const context = vercel()
 	const run = invalidate ?? context?.purge?.invalidateByTag.bind(context.purge) ?? host()
 	if (!run) return Promise.resolve(false)
+	// everything purged, the pages that link to a story among it: the tree's remembered afresh
+	const whole = site_purge.tags?.[0] ?? TAG
+	if (site_purge.stories && tags.includes(whole))
+		void remembered(whole)
+			?.clear()
+			.catch((e) => console.error("storyloco: forgetting the links failed", e))
 
 	const due = Date.now() + settle
 	let entry = waiting
@@ -163,19 +247,18 @@ export function purged(
  */
 export function purged_after(story?: { id?: unknown; uuid?: unknown; full_slug?: unknown }) {
 	if (site_purge === false) return Promise.resolve(false)
-	const only =
-		story && site_purge.stories
-			? reached(
-					{
-						action: "published",
-						story_id: story.id,
-						story_uuid: story.uuid,
-						full_slug: story.full_slug,
-					},
-					site_purge.tags?.[0] ?? TAG
-				)
-			: undefined
-	return purged(only ? { tags: only } : {})
+	return purged_for(
+		story
+			? {
+					action: "published",
+					story_id: story.id,
+					story_uuid: story.uuid,
+					full_slug: story.full_slug,
+				}
+			: {},
+		{},
+		site_purge.stories
+	)
 }
 
 const hex = (bytes: ArrayBuffer) =>
@@ -219,12 +302,12 @@ export type Webhook = {
  * else, which purges the lot: a story moved, unpublished or deleted can break a link anywhere,
  * and a release or a datasource changes more than one story.
  */
-export function reached(event: Webhook, tag: string) {
+export function reached(event: Webhook, tag: string, links = true) {
 	const id = Number(event.story_id)
 	if (event.action !== "published" || !Number.isSafeInteger(id) || id <= 0) return
 	const { story_uuid: uuid, full_slug } = event
 	if (typeof full_slug !== "string" || !full_slug || typeof uuid !== "string" || !uuid) return
-	return published(id, uuid, full_slug).map((part) => `${tag}-${part}`)
+	return published(id, uuid, full_slug, links).map((part) => `${tag}-${part}`)
 }
 
 /**
@@ -276,7 +359,14 @@ export const purge_with = (setting: (name: string) => Promise<string | undefined
 
 		return async ({ request }: { request: Request }) => {
 			if (site_purge === false) return reply({ purged: false, message: "Purging is off" }, 404)
-			const { secret, actions = CHANGES, stories, ...how } = { ...site_purge, ...given }
+			const {
+				secret,
+				actions = CHANGES,
+				stories,
+				remember: _remember,
+				token: _token,
+				...how
+			} = { ...site_purge, ...given }
 			const body = await request.text()
 			const key = secret ?? (await setting("STORYBLOK_WEBHOOK_SECRET").catch(() => undefined))
 			if (
@@ -305,8 +395,7 @@ export const purge_with = (setting: (name: string) => Promise<string | undefined
 			if (typeof action !== "string" || !actions.includes(action))
 				return reply({ purged: false, action: action ?? null })
 
-			const only = stories ? reached(event, how.tags?.[0] ?? TAG) : undefined
-			const work = purged(only ? { ...how, tags: only } : how)
+			const work = purged_for(event, how, stories)
 			if (deferred) {
 				// already handed to `defer`; a host with no way to purge is said so now
 				const able = !!(how.invalidate ?? vercel()?.purge ?? host())

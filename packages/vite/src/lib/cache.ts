@@ -3,7 +3,7 @@ import type { Handle } from "./kit.js"
 import { milliseconds, type Duration } from "./duration.js"
 import { editor_version } from "./editor/version.js"
 import { UNCACHED, type Choice } from "./middleware.js"
-import { setting } from "./settings.js"
+import { setting, site_token } from "./settings.js"
 import { PURGE_PATH, TAG, purge_with, purges_with, type PurgeOptions } from "./purge.js"
 import { ANY, reads, scoped, tagged, told, type Reads } from "./reads.js"
 
@@ -375,7 +375,7 @@ function create({
 	purges_with(
 		purging === false
 			? false
-			: { ...(tag && { tags: [tag] }), ...(fine && { stories }), ...purging }
+			: { ...(tag && { tags: [tag] }), ...(fine && { stories, token: site_token }), ...purging }
 	)
 	const webhook = purging === false ? null : purge()
 

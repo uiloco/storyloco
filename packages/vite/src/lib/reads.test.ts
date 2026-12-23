@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test"
 import {
 	ANY,
+	LINKS,
 	LISTS,
 	folder_of,
 	published,
@@ -57,7 +58,8 @@ describe("what a read is tagged with", () => {
 				},
 			}
 		)
-		expect(tags().tags.sort()).toEqual(["s1", "s2", "s3"])
+		// the relation with its content; the link by name and address alone
+		expect(tags().tags.sort()).toEqual(["n3", "s1", "s2"])
 	})
 
 	test("a link or relation to a story that isn't published is purged by any publish", () => {
@@ -176,7 +178,7 @@ describe("what a read is tagged with", () => {
 		expect(unknown.tags().tags).toEqual([`u${short("uuid-4")}`])
 	})
 
-	test("the link tree: a folder's children by the folder, what's under one by it, the rest by `lists`", () => {
+	test("the link tree: a folder's children by the folder, what's under one by it, the rest by `links`", () => {
 		const children = request()
 		children.read(
 			"cdn/links",
@@ -202,14 +204,14 @@ describe("what a read is tagged with", () => {
 			{ starts_with: "events/" },
 			{ data: { links: [link(2, "events/summer")] } }
 		)
-		expect(under.tags().tags).toEqual([`w${short("events/")}`])
+		expect(under.tags().tags).toEqual([`v${short("events/")}`])
 
 		const whole = request()
 		whole.read("cdn/links", { per_page: 1000 }, { data: { links: [link(2, "events/summer")] } })
-		expect(whole.tags().tags).toEqual([LISTS])
+		expect(whole.tags().tags).toEqual([LINKS])
 		const empty = request()
 		empty.read("cdn/links", { with_parent: 12 }, { data: { links: {} } })
-		expect(empty.tags().tags).toEqual([LISTS])
+		expect(empty.tags().tags).toEqual([LINKS])
 	})
 
 	test("a datasource adds nothing, which leaves a page that read only that to any publish", () => {
@@ -226,38 +228,92 @@ describe("what a read is tagged with", () => {
 })
 
 describe("tags another already covers are left off", () => {
-	test("a story under a folder the page read a list of, whichever read brought it", () => {
+	test("a link to a story under a folder the page read the links of", () => {
 		const { read, tags } = request()
+		const menu = (id: number, slug: string) => ({
+			fieldtype: "multilink",
+			linktype: "story",
+			id: `uuid-${id}`,
+			story: link(id, slug),
+		})
 		// the layout's menu links to a page in the folder, and one outside it
 		read(
 			"cdn/stories/layout",
 			{ resolve_links: "url" },
-			{
-				data: {
-					story: story(1, "layout", {
-						nav: [
-							{
-								fieldtype: "multilink",
-								linktype: "story",
-								id: "uuid-2",
-								story: story(2, "projects/a"),
-							},
-							{ fieldtype: "multilink", linktype: "story", id: "uuid-3", story: story(3, "about") },
-						],
-					}),
-				},
-			}
+			{ data: { story: story(1, "layout", { nav: [menu(2, "projects/a"), menu(3, "about")] }) } }
 		)
-		expect(tags().tags.sort()).toEqual(["s1", "s2", "s3"])
-		// and the footer lists the folder: a publish under it reaches the page by the folder
+		expect(tags().tags.sort()).toEqual(["n2", "n3", "s1"])
+		// and the footer lists the folder's links: a link changed under it reaches the page by that
 		read(
 			"cdn/links",
 			{ starts_with: "projects/" },
 			{ data: { links: { a: link(2, "projects/a") } } }
 		)
-		expect(tags().tags.sort()).toEqual(["s1", "s3", `w${short("projects/")}`].sort())
-		// which a publish of the story dropped does reach
-		expect(published(2, "uuid-2", "projects/a")).toContain(`w${short("projects/")}`)
+		expect(tags().tags.sort()).toEqual(["n3", "s1", `v${short("projects/")}`].sort())
+		expect(published(2, "uuid-2", "projects/a")).toContain(`v${short("projects/")}`)
+		// which a publish that changed no link doesn't, nor need it: the page shows none of the story
+		expect(
+			published(2, "uuid-2", "projects/a", false).some((tag) => tags().tags.includes(tag))
+		).toBe(false)
+	})
+
+	test("a story's content isn't covered by a list of links, only by a list of stories", () => {
+		const { read, tags } = request()
+		read("cdn/stories/projects/a", {}, { data: { story: story(2, "projects/a") } })
+		read(
+			"cdn/links",
+			{ starts_with: "projects/" },
+			{ data: { links: { a: link(2, "projects/a") } } }
+		)
+		expect(tags().tags.sort()).toEqual(["s2", `v${short("projects/")}`].sort())
+		read(
+			"cdn/stories",
+			{ starts_with: "projects/" },
+			{ data: { stories: [story(2, "projects/a")] } }
+		)
+		expect(tags().tags.sort()).toEqual([`v${short("projects/")}`, `w${short("projects/")}`].sort())
+	})
+
+	test("a link to a story the page also shows, and any link once the whole tree's read", () => {
+		const both = request()
+		both.read(
+			"cdn/stories/about",
+			{ resolve_links: "url" },
+			{
+				data: {
+					story: story(1, "about", {
+						self: {
+							fieldtype: "multilink",
+							linktype: "story",
+							id: "uuid-1",
+							story: link(1, "about"),
+						},
+					}),
+				},
+			}
+		)
+		expect(both.tags().tags).toEqual(["s1"])
+
+		const tree = request()
+		tree.read(
+			"cdn/stories/layout",
+			{ resolve_links: "url" },
+			{
+				data: {
+					story: story(1, "layout", {
+						cta: {
+							fieldtype: "multilink",
+							linktype: "story",
+							id: "uuid-3",
+							story: link(3, "about"),
+						},
+					}),
+				},
+			}
+		)
+		tree.read("cdn/links", { starts_with: "projects/" }, { data: { links: {} } })
+		tree.read("cdn/links", {}, { data: { links: { a: link(3, "about") } } })
+		expect(tree.tags().tags.sort()).toEqual([LINKS, "s1"].sort())
 	})
 
 	test("a folder whose name another begins isn't taken for it", () => {
@@ -343,10 +399,26 @@ describe("what a publish reaches", () => {
 			[
 				ANY,
 				LISTS,
+				LINKS,
 				"s7",
+				"n7",
 				`u${short("uuid-7")}`,
 				`f${short("events/2026/summer")}`,
 				`d${short("events/2026")}`,
+				`w${short("events/")}`,
+				`w${short("events/2026/")}`,
+				`v${short("events/")}`,
+				`v${short("events/2026/")}`,
+			].sort()
+		)
+		// its name and address known not to have changed: what shows the story, and no more
+		expect(published(7, "uuid-7", "events/2026/summer", false).sort()).toEqual(
+			[
+				ANY,
+				LISTS,
+				"s7",
+				`u${short("uuid-7")}`,
+				`f${short("events/2026/summer")}`,
 				`w${short("events/")}`,
 				`w${short("events/2026/")}`,
 			].sort()
