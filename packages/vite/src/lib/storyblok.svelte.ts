@@ -6,6 +6,7 @@ import { createAttachmentKey as attach } from "svelte/attachments"
 import { error } from "@sveltejs/kit"
 import { in_place, track } from "./editor/client.js"
 import Block from "./block.svelte"
+import { reading } from "./reads.js"
 import { rechecked } from "./recheck.js"
 
 // what a site reads and links with, the same in `storyloco/react`
@@ -162,12 +163,27 @@ export class StoryblokClient {
 	}
 	#rechecked = rechecked()
 
+	/** A read the `cache` hook is told of, so the response says which stories it's made of */
+	#noted<T>(path: string, params: unknown, run: (api: API) => Promise<T>): Promise<T> {
+		const done = reading(path, (params ?? {}) as Record<string, unknown>)
+		const answer = this.#read(run)
+		if (!done) return answer
+		return answer.then(
+			(given) => (done(given), given),
+			(e: unknown) => {
+				done(undefined, e ?? null)
+				throw e
+			}
+		)
+	}
+
 	/** Fetch a single story or collection of stories */
-	get: API["get"] = (...args) => this.#read((api) => api.get(...args))
+	get: API["get"] = (...args) => this.#noted(args[0], args[1], (api) => api.get(...args))
 	/** Fetch all stories matching criteria (handles pagination automatically) */
-	getAll: API["getAll"] = (...args) => this.#read((api) => api.getAll(...args))
+	getAll: API["getAll"] = (...args) => this.#noted(args[0], args[1], (api) => api.getAll(...args))
 	/** Fetch a specific story by slug */
-	getStory: API["getStory"] = (...args) => this.#read((api) => api.getStory(...args))
+	getStory: API["getStory"] = (...args) =>
+		this.#noted(`cdn/stories/${args[0]}`, args[1], (api) => api.getStory(...args))
 	/** Make a POST request to the Storyblok API */
 	post: API["post"] = async (...args) => (await this.#api()).post(...args)
 	/** Make a PUT request to the Storyblok API */

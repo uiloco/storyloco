@@ -864,6 +864,45 @@ last saw, so a page rendered the instant a publish lands isn't cached as the old
 webhook is answered at once and purged after, so a purge that fails shows in the site's log
 rather than Storyblok's.
 
+**Purging only what a publish changes.** A publish purges every page by default, which can't be
+wrong, and costs a render of each page afterwards and the Storyblok requests behind it.
+`cache({ stories: true })` has it purge the pages that show the story:
+
+```ts
+storyloco({ cache: { keep: '1 day', stories: true } })
+```
+
+Each shared response is tagged with what it read through the client while it rendered: every
+story, the stories resolved into it as links and relations, and the folder a list is of. A
+publish purges the tags it reaches and leaves the rest cached.
+
+| A page that read                                           | is purged by a publish of |
+| ---------------------------------------------------------- | ------------------------- |
+| a story, or one linked or related to it                    | that story                |
+| a link or relation to a story that isn't published         | that story, when it is    |
+| a slug with no story at it                                 | a story at that slug      |
+| a list with `starts_with: "news/"`                         | anything under `news/`    |
+| the link tree's `with_parent`                              | a child of that folder    |
+| a list of named stories (`by_uuids`, `by_ids`, `by_slugs`) | one of them               |
+| any other list, or the whole link tree                     | any story                 |
+
+A story moved, unpublished or deleted, a datasource, an asset replaced and a release still purge
+everything, as does a publish from storyloco's own editor. So does a page whose reads couldn't
+all be seen: one that streams, or that read nothing through the client at all.
+`x-storyloco-tags` on a response says what it was tagged with, or why any publish purges it.
+
+Three things to know before turning it on:
+
+- **It only sees reads made through the client, while the page renders.** Content fetched from
+  Storyblok another way, or kept in a variable from an earlier request, isn't seen, and the page
+  outlives a change to it by `keep`. A story read to find _other_ stories by (a list filtered on a
+  field of it) is the same: read the list by folder, or leave this off.
+- **What every page reads, every page is purged by.** A layout whose menus link to forty pages
+  makes each of them purge the whole site, and a list no folder bounds, read in the layout, makes
+  every publish do so. `starts_with` with the folder's slash on the end is what bounds one.
+- **It needs Storyblok's webhook**, which names the story; and `AsyncLocalStorage`, which Node,
+  Vercel and Cloudflare Workers (`nodejs_compat`) have. Without it nothing changes.
+
 **One webhook for the space.** Storyblok plans count webhooks, so this one can stand in for moxy's
 too. Add `&moxy=<key>` to its address, the key from the address of the webhook the Redirects tool
 made (`UI Loco Redirects`), and point that webhook here rather than adding another. A story's

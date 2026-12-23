@@ -5,6 +5,7 @@ import { editor_version } from "./editor/version.js"
 import { UNCACHED, type Choice } from "./middleware.js"
 import { setting } from "./settings.js"
 import { PURGE_PATH, TAG, purge_with, purges_with, type PurgeOptions } from "./purge.js"
+import { ANY, reads, scoped, tagged, told, type Reads } from "./reads.js"
 
 /**
  * What the `cache` hook sends by default: a CDN keeps the response for an hour, then goes on
@@ -58,6 +59,8 @@ type Seen = {
 	personal?: string
 	/** Content was read through `storyloco/server`, in the request's own version */
 	content?: boolean
+	/** What it read from Storyblok, where responses are tagged with their stories */
+	reads?: Reads
 }
 
 const seen = new WeakMap<object, Seen>()
@@ -91,6 +94,30 @@ const PERSONAL =
 
 /** Says, on a response to the site's own `fetch`, that rendering it read something of the visitor's */
 const PERSONAL_TOO = "x-storyloco-personal"
+
+/** Says, on a response to the site's own `fetch`, which stories it read, for the page to carry too */
+const READ_TOO = "x-storyloco-read"
+
+/** Says which stories a shared response was tagged with, or why it's purged by any publish */
+export const TAGS = "x-storyloco-tags"
+
+type Storage = { run: <T>(store: Reads, work: () => T) => T; getStore: () => Reads | undefined }
+let storage: Promise<Storage | undefined> | undefined
+
+/**
+ * What ties a read to the request it's for, however many awaits later: Node's, which every
+ * host SvelteKit's own `getRequestEvent` works on has. Without it nothing's noted, and every
+ * response is purged by any publish, as before.
+ */
+const noting = () =>
+	(storage ??= import("node:async_hooks").then(
+		({ AsyncLocalStorage }) => {
+			const store = new AsyncLocalStorage<Reads>()
+			scoped(() => store.getStore())
+			return store
+		},
+		() => undefined
+	))
 
 /** Cookies as they were before `watch`, for `choice`, whose reads are accounted for */
 const unwatched = new WeakMap<object, RequestEvent["cookies"]["get"]>()
@@ -168,6 +195,7 @@ function watch(event: RequestEvent) {
 				const response = await fetch(input, init)
 				const why = response.headers.get(PERSONAL_TOO)
 				if (why) state.personal ??= `fetched something that ${why}`
+				if (state.reads) told(state.reads, response.headers.get(READ_TOO))
 				return response
 			} finally {
 				// not taken up, a file say: gone, so it can't excuse a read of the site's own later
@@ -215,6 +243,20 @@ export type CacheOptions = {
 	not_found?: boolean
 	/** The cache tag shared responses carry (`Vercel-Cache-Tag`), for a purge; false for none */
 	tag?: string | false
+	/**
+	 * Has a publish purge only the pages that show the story, where it otherwise purges every
+	 * page. Each shared response is tagged with what it read through the client: the stories,
+	 * the ones linked and related to them, and the folders its lists are of. A publish purges
+	 * those; a page that reads a list no folder bounds is purged by every publish, and so is
+	 * one whose reads couldn't all be seen (it streams, or links to a story that isn't
+	 * published). A story moved, unpublished or deleted, a datasource and a release still purge
+	 * everything. `x-storyloco-tags` on a response says what it was given.
+	 *
+	 * Off by default, because it trusts that what a page shows of Storyblok, it read through
+	 * the client while rendering: content fetched another way, or kept in memory from an
+	 * earlier request, isn't seen, and the page would outlive a change to it by `keep`
+	 */
+	stories?: boolean
 	/** Purging, at `PURGE_PATH` and after a publish; false to leave the cache to expire */
 	purge?: PurgeOptions | false
 }
@@ -324,11 +366,17 @@ function create({
 	queries,
 	not_found,
 	tag = TAG,
+	stories = false,
 	purge: purging,
 }: CacheOptions = {}): Handle {
 	const named = queries === false ? false : new Set(queries)
 	// the site's way of purging, which a publish through the editor and the webhook both go by
-	purges_with(purging === false ? false : { ...(tag && { tags: [tag] }), ...purging })
+	const fine = stories && !!tag
+	purges_with(
+		purging === false
+			? false
+			: { ...(tag && { tags: [tag] }), ...(fine && { stories }), ...purging }
+	)
 	const webhook = purging === false ? null : purge()
 
 	return async ({ event, resolve }) => {
@@ -337,7 +385,9 @@ function create({
 			return webhook(event)
 
 		if (!dev) watch(event)
-		const response = await resolve(event)
+		const store = fine && !dev ? await noting() : undefined
+		const read = store && (of(event).reads = reads())
+		const response = await (read ? store.run(read, () => resolve(event)) : resolve(event))
 		const shown = event as Shown
 		const set = (name: string, value: string) => {
 			try {
@@ -349,7 +399,12 @@ function create({
 
 		// asked by the site's own `fetch`, from a page: what it read of the visitor, the page read too
 		const mine = seen.get(event.locals)?.personal
-		if (mine && (event as { isSubRequest?: boolean }).isSubRequest) set(PERSONAL_TOO, mine)
+		const inner = (event as { isSubRequest?: boolean }).isSubRequest
+		if (mine && inner) set(PERSONAL_TOO, mine)
+		// stated outright only when it's whole: one that's streaming may yet read more
+		const whole = response.headers.has("content-length")
+		if (fine && inner && (read?.tags.size || read?.any || read?.pending))
+			set(READ_TOO, tagged(read, whole).tags.join(","))
 
 		if (dev) return (set(EXPLAIN, "private; development"), response)
 		// a page that set a policy of its own keeps it; data and remote functions only ever carry
@@ -362,7 +417,11 @@ function create({
 		if (!decided.share) return (set(EXPLAIN, `private; ${decided.why}`), response)
 
 		set("cache-control", decided.missing ? MISSING : policy)
-		if (tag) set("vercel-cache-tag", tag)
+		if (tag && fine) {
+			const made = tagged(read, whole)
+			set("vercel-cache-tag", [tag, ...made.tags.map((part) => `${tag}-${part}`)].join(","))
+			set(TAGS, made.why ? `${ANY}; ${made.why}` : made.tags.join(" "))
+		} else if (tag) set("vercel-cache-tag", tag)
 		set(EXPLAIN, decided.missing ? "shared; not found" : "shared")
 		return response
 	}

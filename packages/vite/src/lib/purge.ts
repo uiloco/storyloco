@@ -1,4 +1,5 @@
 import { RECHECK } from "./core.js"
+import { published } from "./reads.js"
 import { MOXY, env } from "./site.js"
 
 /*
@@ -54,6 +55,12 @@ export type PurgeOptions = {
 	secret?: string
 	/** The tags to invalidate; the one the `cache` hook sets by default */
 	tags?: Array<string>
+	/**
+	 * Set by the `cache` hook when it tags each response with the stories it read (`stories`):
+	 * a publish then purges the tags that story reaches, under the first of `tags`, and leaves
+	 * the rest. Everything else Storyblok reports still purges the lot
+	 */
+	stories?: boolean
 	/** The webhook actions that purge; `CHANGES` by default */
 	actions?: ReadonlyArray<string>
 	/**
@@ -87,6 +94,9 @@ const host = () =>
 	(globalThis as unknown as Record<symbol, PurgeOptions["invalidate"]>)[
 		Symbol.for("storyloco/purge")
 	]
+
+/** The most tags one call to invalidate is given */
+const MOST = 16
 
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms))
 
@@ -135,7 +145,9 @@ export function purged(
 				// whatever comes next starts a wait of its own
 				if (waiting === mine) waiting = undefined
 			}
-			await run([...mine.tags])
+			// a few at a time: Vercel takes 16 a call
+			const tags = [...mine.tags]
+			for (let at = 0; at < tags.length; at += MOST) await run(tags.slice(at, at + MOST))
 		})()
 	}
 	const work = entry.done.then(() => true)
@@ -170,7 +182,28 @@ function same(given: string, expected: string) {
 	return differs === 0
 }
 
-type Webhook = { action?: unknown; space_id?: unknown; story_id?: unknown; asset_id?: unknown }
+type Webhook = {
+	action?: unknown
+	space_id?: unknown
+	story_id?: unknown
+	story_uuid?: unknown
+	full_slug?: unknown
+	asset_id?: unknown
+}
+
+/**
+ * The tags a webhook's event purges where responses carry the stories they read: for a publish
+ * that says which story (its id and uuid) and where it lives, the ones that story reaches. Nothing for anything
+ * else, which purges the lot: a story moved, unpublished or deleted can break a link anywhere,
+ * and a release or a datasource changes more than one story.
+ */
+export function reached(event: Webhook, tag: string) {
+	const id = Number(event.story_id)
+	if (event.action !== "published" || !Number.isSafeInteger(id) || id <= 0) return
+	const { story_uuid: uuid, full_slug } = event
+	if (typeof full_slug !== "string" || !full_slug || typeof uuid !== "string" || !uuid) return
+	return published(id, uuid, full_slug).map((part) => `${tag}-${part}`)
+}
 
 /**
  * What moxy's own webhooks would have heard, so a space needs only the one: a publish, for the
@@ -221,7 +254,7 @@ export const purge_with = (setting: (name: string) => Promise<string | undefined
 
 		return async ({ request }: { request: Request }) => {
 			if (site_purge === false) return reply({ purged: false, message: "Purging is off" }, 404)
-			const { secret, actions = CHANGES, ...how } = { ...site_purge, ...given }
+			const { secret, actions = CHANGES, stories, ...how } = { ...site_purge, ...given }
 			const body = await request.text()
 			const key = secret ?? (await setting("STORYBLOK_WEBHOOK_SECRET").catch(() => undefined))
 			if (
@@ -250,7 +283,8 @@ export const purge_with = (setting: (name: string) => Promise<string | undefined
 			if (typeof action !== "string" || !actions.includes(action))
 				return reply({ purged: false, action: action ?? null })
 
-			const work = purged(how)
+			const only = stories ? reached(event, how.tags?.[0] ?? TAG) : undefined
+			const work = purged(only ? { ...how, tags: only } : how)
 			if (deferred) {
 				// already handed to `defer`; a host with no way to purge is said so now
 				const able = !!(how.invalidate ?? vercel()?.purge ?? host())
