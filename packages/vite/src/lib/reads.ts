@@ -23,8 +23,8 @@ export const ANY = "any"
 /** Purged by every publish: a list that a newly published story could join from anywhere */
 export const LISTS = "lists"
 
-/** The most tags a response carries before it's simply tagged `any`; Vercel takes 128 */
-const MOST = 100
+/** The most tags a response carries before it's simply tagged `any`; Vercel takes 128, the site's own among them */
+const MOST = 120
 
 /** What one request read */
 export type Reads = {
@@ -37,6 +37,10 @@ export type Reads = {
 	ids: Map<string, number>
 	/** Stories referred to by uuid that a read should have brought; whether one did is seen last */
 	wanted: Set<string>
+	/** The folders a list was read of: a publish under one reaches the page by the folder's tag */
+	under: Set<string>
+	/** Where each story tagged is, by its tag, to drop the ones a folder's tag already covers */
+	slugs: Map<string, string>
 	/** `strays` as the request began */
 	strays: number
 }
@@ -49,6 +53,8 @@ export const reads = (): Reads => ({
 	pending: 0,
 	ids: new Map(),
 	wanted: new Set(),
+	under: new Set(),
+	slugs: new Map(),
 	strays,
 })
 
@@ -128,8 +134,9 @@ function note(into: Reads, path: string, params: Params, answer: unknown, failed
 		const under = typeof params.starts_with === "string" ? params.starts_with : ""
 		if (!under.endsWith("/")) return void into.tags.add(LISTS)
 		into.tags.add(`w${short(under)}`)
+		into.under.add(under)
 		// what's under the folder is covered; what those stories link to elsewhere isn't
-		return void stories(into, data, params, under)
+		return void stories(into, data, params)
 	}
 
 	if (path === "cdn/links") {
@@ -137,11 +144,17 @@ function note(into: Reads, path: string, params: Params, answer: unknown, failed
 		const entries = (
 			Array.isArray(links) ? links : links && typeof links === "object" ? Object.values(links) : []
 		) as Array<{ id?: unknown; uuid?: unknown; slug?: unknown }>
-		for (const { id, uuid } of entries)
-			if (typeof id === "number" && typeof uuid === "string") into.ids.set(uuid, id)
+		for (const { id, uuid, slug } of entries)
+			if (typeof id === "number" && typeof uuid === "string") {
+				into.ids.set(uuid, id)
+				if (typeof slug === "string") into.slugs.set(`s${id}`, slug)
+			}
 
 		const under = typeof params.starts_with === "string" ? params.starts_with : ""
-		if (under.endsWith("/")) return void into.tags.add(`w${short(under)}`)
+		if (under.endsWith("/")) {
+			into.under.add(under)
+			return void into.tags.add(`w${short(under)}`)
+		}
 		if (params.with_parent === undefined || under) return void into.tags.add(LISTS)
 		// a folder's children: named by the folder they share, which a publish's slug gives too
 		const folders = new Set(
@@ -164,7 +177,7 @@ function note(into: Reads, path: string, params: Params, answer: unknown, failed
  * resolved into them as links and relations. A link or relation that should have been resolved
  * and wasn't is to a story that isn't published, and is wanted.
  */
-function stories(into: Reads, data: unknown, params: Params, under?: string) {
+function stories(into: Reads, data: unknown, params: Params) {
 	const links = !!params.resolve_links && !["0", "false"].includes(String(params.resolve_links))
 	const relations = new Set(listed(params.resolve_relations))
 	const stack: Array<unknown> = [data]
@@ -182,8 +195,8 @@ function stories(into: Reads, data: unknown, params: Params, under?: string) {
 		if (typeof node.id === "number" && typeof node.uuid === "string") {
 			into.ids.set(node.uuid, node.id)
 			const slug = node.full_slug ?? node.slug
-			if (!under || typeof slug !== "string" || !slug.startsWith(under))
-				into.tags.add(`s${node.id}`)
+			into.tags.add(`s${node.id}`)
+			if (typeof slug === "string") into.slugs.set(`s${node.id}`, slug)
 		}
 		if (
 			links &&
@@ -235,6 +248,17 @@ export function tagged(
 		read.tags.add(id === undefined ? `u${short(uuid)}` : `s${id}`)
 	}
 	if (!read.tags.size) return any("nothing read from Storyblok")
+	// every publish reaches a list no folder bounds, so nothing else it read tells a publish more
+	if (read.tags.has(LISTS)) return { tags: [LISTS] }
+	// a story under a folder the page read a list of is reached by the folder's tag, whichever
+	// read brought it: a menu of forty pages in four folders is four tags, not forty
+	if (read.under.size)
+		for (const [tag, slug] of read.slugs)
+			for (const under of read.under)
+				if (slug.startsWith(under)) {
+					read.tags.delete(tag)
+					break
+				}
 	if (read.tags.size > MOST) return any("too many stories")
 	return { tags: [...read.tags] }
 }

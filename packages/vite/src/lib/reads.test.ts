@@ -225,6 +225,64 @@ describe("what a read is tagged with", () => {
 	})
 })
 
+describe("tags another already covers are left off", () => {
+	test("a story under a folder the page read a list of, whichever read brought it", () => {
+		const { read, tags } = request()
+		// the layout's menu links to a page in the folder, and one outside it
+		read(
+			"cdn/stories/layout",
+			{ resolve_links: "url" },
+			{
+				data: {
+					story: story(1, "layout", {
+						nav: [
+							{
+								fieldtype: "multilink",
+								linktype: "story",
+								id: "uuid-2",
+								story: story(2, "projects/a"),
+							},
+							{ fieldtype: "multilink", linktype: "story", id: "uuid-3", story: story(3, "about") },
+						],
+					}),
+				},
+			}
+		)
+		expect(tags().tags.sort()).toEqual(["s1", "s2", "s3"])
+		// and the footer lists the folder: a publish under it reaches the page by the folder
+		read(
+			"cdn/links",
+			{ starts_with: "projects/" },
+			{ data: { links: { a: link(2, "projects/a") } } }
+		)
+		expect(tags().tags.sort()).toEqual(["s1", "s3", `w${short("projects/")}`].sort())
+		// which a publish of the story dropped does reach
+		expect(published(2, "uuid-2", "projects/a")).toContain(`w${short("projects/")}`)
+	})
+
+	test("a folder whose name another begins isn't taken for it", () => {
+		const { read, tags } = request()
+		read("cdn/stories/projects-archive/a", {}, { data: { story: story(4, "projects-archive/a") } })
+		read("cdn/stories", { starts_with: "projects/" }, { data: { stories: [] } })
+		expect(tags().tags).toContain("s4")
+	})
+
+	test("everything, once a list no folder bounds was read: every publish reaches that", () => {
+		const { read, tags } = request()
+		read("cdn/stories/home", {}, { data: { story: story(5, "home") } })
+		read("cdn/stories", { content_type: "post" }, { data: { stories: [story(6, "news/a")] } })
+		expect(tags().tags).toEqual([LISTS])
+		expect(published(7, "uuid-7", "anywhere")).toContain(LISTS)
+	})
+
+	test("more than the CDN takes is still any publish's", () => {
+		const { read, tags } = request()
+		for (let id = 1; id <= 121; id++)
+			read(`cdn/stories/p${id}`, {}, { data: { story: story(id, `p${id}`) } })
+		expect(tags()).toEqual({ tags: [ANY], why: "too many stories" })
+	})
+})
+
 describe("when a response's reads can't all be known", () => {
 	const one = () => {
 		const made = request()
