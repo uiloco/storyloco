@@ -254,8 +254,10 @@ describe("cache", () => {
 	test("shares a published page, tagged for a purge, and says so", async () => {
 		const headers = await run(cache())
 		expect(headers.get("cache-control")).toBe(SHARED)
-		expect(headers.get("vercel-cache-tag")).toBe(TAG)
+		// its own tag, for a purge of everything, and one for what it read: nothing here, so any publish
+		expect(headers.get("vercel-cache-tag")).toBe(`${TAG},${TAG}-any`)
 		expect(headers.get(EXPLAIN)).toBe("shared")
+		expect((await run(cache({ stories: false }))).get("vercel-cache-tag")).toBe(TAG)
 	})
 
 	test("as a hook itself, without being set up", async () => {
@@ -488,7 +490,7 @@ describe("cache", () => {
 	test("the site's own policy, tag, and say", async () => {
 		const headers = await run(cache({ policy: "s-maxage=60", tag: "site" }))
 		expect(headers.get("cache-control")).toBe("s-maxage=60")
-		expect(headers.get("vercel-cache-tag")).toBe("site")
+		expect(headers.get("vercel-cache-tag")).toBe("site,site-any")
 		expect((await run(cache({ tag: false }))).get("vercel-cache-tag")).toBeNull()
 		const refused = await run(cache({ when: () => false }))
 		expect(refused.get("cache-control")).toBeNull()
@@ -880,7 +882,7 @@ describe("stories: a publish purges the pages that show the story", () => {
 
 	test("a response is tagged with what it read, each request with its own", async () => {
 		const db = client("stories-own")
-		const handle = cache({ stories: true })
+		const handle = cache()
 		const render = (slugs: Array<string>) => async () => {
 			for (const slug of slugs) await db.get(`cdn/stories/${slug}`, { version: "published" })
 			return whole()
@@ -897,7 +899,7 @@ describe("stories: a publish purges the pages that show the story", () => {
 
 	test("one that streams, or read nothing, is purged by any publish", async () => {
 		const db = client("stories-any")
-		const handle = cache({ stories: true })
+		const handle = cache()
 		const streamed = await handle({
 			event: visit("/a"),
 			resolve: async () => (await db.get("cdn/stories/a-2", { version: "published" }), html()),
@@ -911,7 +913,7 @@ describe("stories: a publish purges the pages that show the story", () => {
 
 	test("a page that isn't there is tagged with where it would be", async () => {
 		const db = client("stories-missing")
-		const handle = cache({ stories: true })
+		const handle = cache()
 		const response = await handle({
 			event: visit("/news/missing"),
 			resolve: async () => {
@@ -927,10 +929,13 @@ describe("stories: a publish purges the pages that show the story", () => {
 		cache({})
 	})
 
-	test("off, nothing changes: one tag, and a publish purges it", async () => {
+	test("off, it's as it was: one tag, and a publish purges it", async () => {
 		const db = client("stories-off")
 		const calls: Array<Array<string>> = []
-		const handle = cache({ purge: { invalidate: (tags) => void calls.push(tags), settle: 0 } })
+		const handle = cache({
+			stories: false,
+			purge: { invalidate: (tags) => void calls.push(tags), settle: 0 },
+		})
 		const response = await handle({
 			event: visit("/a"),
 			resolve: async () => (await db.get("cdn/stories/a-2", { version: "published" }), whole()),
@@ -941,7 +946,12 @@ describe("stories: a publish purges the pages that show the story", () => {
 			event: visit(PURGE_PATH, {
 				init: {
 					method: "POST",
-					body: JSON.stringify({ action: "published", story_id: 2, full_slug: "a-2" }),
+					body: JSON.stringify({
+						action: "published",
+						story_id: 2,
+						story_uuid: "u2",
+						full_slug: "a-2",
+					}),
 				},
 			}),
 			resolve: () => html(),
@@ -954,7 +964,6 @@ describe("stories: a publish purges the pages that show the story", () => {
 		const calls: Array<Array<string>> = []
 		const handle = cache({
 			tag: "site",
-			stories: true,
 			purge: { invalidate: (tags) => void calls.push(tags), settle: 0 },
 		})
 		const told = (body: Record<string, unknown>) =>

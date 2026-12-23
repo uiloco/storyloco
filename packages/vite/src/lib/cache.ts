@@ -244,17 +244,17 @@ export type CacheOptions = {
 	/** The cache tag shared responses carry (`Vercel-Cache-Tag`), for a purge; false for none */
 	tag?: string | false
 	/**
-	 * Has a publish purge only the pages that show the story, where it otherwise purges every
-	 * page. Each shared response is tagged with what it read through the client: the stories,
-	 * the ones linked and related to them, and the folders its lists are of. A publish purges
-	 * those; a page that reads a list no folder bounds is purged by every publish, and so is
-	 * one whose reads couldn't all be seen (it streams, or links to a story that isn't
-	 * published). A story moved, unpublished or deleted, a datasource and a release still purge
-	 * everything. `x-storyloco-tags` on a response says what it was given.
+	 * A publish purges only the pages that show the story, rather than every page. Each shared
+	 * response is tagged with what it read through the client: the stories, the ones linked and
+	 * related to them, and the folders its lists are of. A publish purges those; a page that
+	 * reads a list no folder bounds is purged by every publish, and so is one whose reads
+	 * couldn't all be seen (it streams, or read nothing through the client). A story moved,
+	 * unpublished or deleted, a datasource and a release still purge everything.
+	 * `x-storyloco-tags` on a response says what it was given.
 	 *
-	 * Off by default, because it trusts that what a page shows of Storyblok, it read through
-	 * the client while rendering: content fetched another way, or kept in memory from an
-	 * earlier request, isn't seen, and the page would outlive a change to it by `keep`
+	 * On by default. It trusts that what a page shows of Storyblok, it read through the client
+	 * while rendering: false for a site that fetches content another way, or keeps it in memory
+	 * from one request to the next, whose pages would otherwise outlive a change by `keep`
 	 */
 	stories?: boolean
 	/** Purging, at `PURGE_PATH` and after a publish; false to leave the cache to expire */
@@ -366,7 +366,7 @@ function create({
 	queries,
 	not_found,
 	tag = TAG,
-	stories = false,
+	stories = true,
 	purge: purging,
 }: CacheOptions = {}): Handle {
 	const named = queries === false ? false : new Set(queries)
