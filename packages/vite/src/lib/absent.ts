@@ -20,6 +20,9 @@ export const NOT_FOUND = Object.freeze({
 	response: "This record could not be found",
 })
 
+/** How long before a tree that couldn't be read is read again */
+const AGAIN = 30_000
+
 /** The most pages of links read, a thousand to a page; a space past that is always asked */
 const PAGES = 5
 
@@ -37,6 +40,9 @@ async function read(token: string, cv: number, ask: typeof fetch): Promise<Known
 		url.search = new URLSearchParams({ token, cv: String(cv), ...params }).toString()
 		return ask(url)
 	}
+	// both asked at once: the request that started this may be answered before a second would be
+	const first = at("links", { version: "published", per_page: "1000", page: "1" })
+	first.catch(() => {})
 	const space = await at("spaces/me")
 	if (!space.ok) return
 	const codes = ((await space.json()) as { space?: { language_codes?: unknown } }).space
@@ -46,11 +52,9 @@ async function read(token: string, cv: number, ask: typeof fetch): Promise<Known
 	)
 	const slugs = new Set<string>()
 	for (let page = 1; page <= PAGES; page++) {
-		const answer = await at("links", {
-			version: "published",
-			per_page: "1000",
-			page: String(page),
-		})
+		const answer = await (page === 1
+			? first
+			: at("links", { version: "published", per_page: "1000", page: String(page) }))
 		if (!answer.ok) return
 		const links = ((await answer.json()) as { links?: Record<string, unknown> }).links
 		if (!links || typeof links !== "object") return
@@ -71,7 +75,7 @@ async function read(token: string, cv: number, ask: typeof fetch): Promise<Known
  * answered; nor is any read until it has been.
  */
 export function absent(token: () => string | undefined, ask: typeof fetch = fetch) {
-	let have: { cv: number; known: Known | undefined } | undefined
+	let have: { cv: number; known: Known | undefined; at: number } | undefined
 	let reading: number | undefined
 
 	return function missing(path: string, params: unknown, cv: number | undefined): boolean {
@@ -84,19 +88,37 @@ export function absent(token: () => string | undefined, ask: typeof fetch = fetc
 		for (const key of ["find_by", "language", "fallback_lang", "from_release", "token"])
 			if (given[key] !== undefined && given[key] !== "") return false
 
-		if (have?.cv !== cv) {
+		// one that couldn't be read is tried again, but not on every read
+		const stale = have?.cv === cv && !have.known && Date.now() - have.at > AGAIN
+		if (have?.cv !== cv || stale) {
 			const key = token()
 			if (key && reading !== cv) {
 				reading = cv
-				read(key, cv, ask)
+				const work = read(key, cv, ask)
 					.catch(() => undefined)
 					.then((known) => {
-						// kept even when it couldn't be read, so it isn't tried on every read
-						have = { cv, known }
+						have = { cv, known, at: Date.now() }
 						if (reading === cv) reading = undefined
 					})
+				// it outlasts the request that started it, where a host would stop it there
+				for (const defer of [
+					(
+						globalThis as unknown as Record<
+							symbol,
+							{ get?: () => { waitUntil?: (work: Promise<unknown>) => void } | undefined }
+						>
+					)[Symbol.for("@vercel/request-context")]?.get?.()?.waitUntil,
+					(globalThis as unknown as Record<symbol, ((work: Promise<unknown>) => void) | undefined>)[
+						Symbol.for("storyloco/defer")
+					],
+				])
+					try {
+						defer?.(work)
+					} catch {
+						// a host that won't take it leaves it to finish by itself
+					}
 			}
-			return false
+			if (have?.cv !== cv) return false
 		}
 		const known = have.known
 		if (!known) return false

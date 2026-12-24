@@ -22,6 +22,33 @@ export type Versioned = {
 	clearCacheVersion: () => void
 	cacheVersion: () => number | undefined
 	setCacheVersion?: (cv: number) => void
+	/**
+	 * Asks Storyblok what the version is now, with a read that has nothing else to do. Without
+	 * it the version is learned from whichever of a page's reads goes first, and not every read
+	 * can teach it: the link tree's answer doesn't say, nor does a story that isn't there.
+	 */
+	learn?: () => Promise<number | undefined>
+}
+
+/** What the SDK's client has of that, beside a way to read */
+type Reading = Omit<Versioned, "learn"> & {
+	get: (path: string, params?: Record<string, unknown>) => Promise<unknown>
+}
+
+/**
+ * The SDK's client, able to learn the version by itself: with a read of one datasource entry,
+ * which is small, says the version whatever the space holds, and sent without one is answered
+ * with the newest.
+ */
+export function learning<T extends Reading>(api: T): T & Versioned {
+	const versioned = api as T & Versioned
+	versioned.learn ??= async () => {
+		// a parameter of its own, so no cache between here and Storyblok has an answer for it
+		const answer = await api.get("cdn/datasource_entries", { per_page: 1, at: Date.now() })
+		const cv = Number((answer as { data?: { cv?: unknown } } | undefined)?.data?.cv)
+		return cv > 0 ? cv : undefined
+	}
+	return versioned
 }
 
 /** Where servers share the version: what it says is current, and somewhere to say what was learned */
@@ -109,6 +136,32 @@ export function rechecked(now: () => number = () => Date.now()) {
 			}
 		}
 		if (api.cacheVersion() || leads >= LEADS) return run()
+
+		if (api.learn && api.setCacheVersion) {
+			// asked once, for every read waiting: a page's own reads may all be ones that can't say
+			leads++
+			const mine: Promise<void> = (async () => {
+				let timer: ReturnType<typeof setTimeout> | undefined
+				const cv = await Promise.race([
+					api.learn!().catch(() => undefined),
+					new Promise<undefined>((done) => (timer = setTimeout(() => done(undefined), HOLD))),
+				])
+				clearTimeout(timer)
+				if (!cv) return
+				if (cv > (api.cacheVersion() ?? 0)) api.setCacheVersion!(cv)
+				if (telling) {
+					void telling.set(cv).catch(() => {})
+					telling = undefined
+				}
+			})().then(() => {
+				if (leading === mine) leading = undefined
+			})
+			leading = mine
+			await mine
+			while (leading) if (!(await waited(leading))) return run()
+			// not learned: a read leads as it would have, and the rest wait on it
+			if (api.cacheVersion() || leads >= LEADS) return run()
+		}
 
 		leads++
 		const reading = (async () => run())()

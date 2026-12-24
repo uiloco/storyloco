@@ -194,8 +194,8 @@ describe("cache version", () => {
 		} finally {
 			Date.now = clock
 		}
-		expect(asked[1]).toBe("111")
-		expect(asked[2]).not.toBe("111")
+		// asked what the version is with a read of its own, then every story read at it
+		expect(asked).toEqual([null, "111", "111", null, "111"])
 	})
 
 	test("a render's reads go out together, and only one of them without it", async () => {
@@ -213,7 +213,7 @@ describe("cache version", () => {
 		await Promise.all(
 			["a", "b", "c"].map((slug) => client.get(`cdn/stories/${slug}`, { version: "published" }))
 		)
-		expect(asked).toEqual([null, "222", "222"])
+		expect(asked).toEqual([null, "222", "222", "222"])
 	})
 })
 
@@ -230,7 +230,8 @@ describe("api", () => {
 		await first.get("cdn/stories/a", { version: "published" })
 		await second.get("cdn/stories/a", { version: "published" })
 
-		expect(tokens).toEqual(["first", "second"])
+		// each asks the version, then reads
+		expect(tokens).toEqual(["first", "first", "second", "second"])
 	})
 })
 

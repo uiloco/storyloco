@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test"
 import { RECHECK } from "./core"
-import { rechecked, versioned_by } from "./recheck"
+import { learning, rechecked, versioned_by } from "./recheck"
 
 /** A stand-in for the SDK: a read without a version learns the current one, as Storyblok answers */
 function sdk() {
@@ -69,6 +69,59 @@ describe("rechecked", () => {
 		const started = Date.now()
 		await Promise.allSettled([1, 2, 3].map(() => read(api, () => api.get(true))))
 		expect(Date.now() - started).toBeLessThan(14)
+	})
+
+	describe("with a read of its own to learn the version", () => {
+		/** The SDK as `learning` takes it: reads that say the version, and some that can't */
+		function reader() {
+			const api = sdk()
+			const asked: Array<string> = []
+			return Object.assign(api, {
+				asked,
+				get: async (path?: string | boolean) => {
+					asked.push(`${path} at ${api.cacheVersion() || "none"}`)
+					await new Promise((done) => setTimeout(done, 5))
+					if (path === "cdn/datasource_entries") return { data: { cv: api.publish() } }
+					if (path === "cdn/stories/missing") throw { status: 404 }
+					// the link tree's answer doesn't say what version it is
+					return { data: {} }
+				},
+			})
+		}
+
+		it("learns it once for a render whose own reads can't say it", async () => {
+			const api = learning(reader() as never) as ReturnType<typeof reader>
+			const read = rechecked()
+			const results = await Promise.allSettled([
+				read(api, () => api.get("cdn/stories/missing")),
+				read(api, () => api.get("cdn/links")),
+				read(api, () => api.get("cdn/links")),
+			])
+			expect(results.map((result) => result.status)).toEqual(["rejected", "fulfilled", "fulfilled"])
+			expect(api.asked).toEqual([
+				"cdn/datasource_entries at none",
+				"cdn/stories/missing at 100",
+				"cdn/links at 100",
+				"cdn/links at 100",
+			])
+		})
+
+		it("shares what it learned, and lets a read lead when it can't be learned", async () => {
+			let shared: number | undefined
+			versioned_by(() => ({ get: async () => shared, set: async (cv) => void (shared = cv) }))
+			try {
+				const api = learning(reader() as never) as ReturnType<typeof reader>
+				await rechecked()(api, () => api.get("cdn/links"))
+				expect(shared).toBe(100)
+			} finally {
+				versioned_by(undefined)
+			}
+			const api = sdk()
+			const failing = Object.assign(api, { learn: async () => Promise.reject(new Error("down")) })
+			const read = rechecked()
+			await Promise.all([1, 2, 3].map(() => read(failing, () => api.get())))
+			expect(api.sent).toEqual([undefined, 100, 100])
+		})
 	})
 
 	describe("where servers share the version", () => {

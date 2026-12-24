@@ -8,7 +8,7 @@ import { in_place, track } from "./editor/client.js"
 import Block from "./block.svelte"
 import { reading } from "./reads.js"
 import { NOT_FOUND, absent } from "./absent.js"
-import { rechecked } from "./recheck.js"
+import { learning, rechecked } from "./recheck.js"
 
 // what a site reads and links with, the same in `storyloco/react`
 export {
@@ -167,7 +167,7 @@ export class StoryblokClient {
 	 */
 	async #read<T>(run: (api: API) => Promise<T>): Promise<T> {
 		const api = await this.#api()
-		return this.#rechecked(api, () => run(api))
+		return this.#rechecked(learning(api), () => run(api))
 	}
 	#rechecked = rechecked()
 
