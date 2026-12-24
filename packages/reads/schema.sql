@@ -7,7 +7,8 @@ CREATE TABLE IF NOT EXISTS spaces (
 	id TEXT PRIMARY KEY,
 	token TEXT NOT NULL,
 	cv TEXT,
-	epoch INTEGER NOT NULL DEFAULT 0
+	epoch INTEGER NOT NULL DEFAULT 0,
+	name TEXT
 );
 
 -- Storyblok's answer to one read, as it sent it

@@ -20,6 +20,7 @@
  */
 import { type Known, asked, languages_of, nowhere, slugs_from } from '../vite/src/lib/absent'
 import { published, tags_of } from '../vite/src/lib/reads'
+import { type Seen, type Tally, page } from './stats'
 
 type Statement = {
 	bind(...values: Array<unknown>): Statement
@@ -115,14 +116,19 @@ async function space_of(env: Env, token: string, ask: typeof fetch) {
 	if (known) return known.space
 	const answer = await ask(`${origin(env)}/v2/cdn/spaces/me?token=${encodeURIComponent(token)}`)
 	if (!answer.ok) return
-	const id = ((await answer.json()) as { space?: { id?: unknown } }).space?.id
+	const said = ((await answer.json()) as { space?: { id?: unknown; name?: unknown } }).space
+	const id = said?.id
 	if (typeof id !== 'number' && typeof id !== 'string') return
 	const space = String(id)
 	// only a token of a space served here is remembered
 	if (!serves(env, space)) return space
 	await env.DB.batch([
 		env.DB.prepare('INSERT OR IGNORE INTO tokens (token, space) VALUES (?, ?)').bind(token, space),
-		env.DB.prepare('INSERT OR IGNORE INTO spaces (id, token) VALUES (?, ?)').bind(space, token)
+		env.DB.prepare('INSERT OR IGNORE INTO spaces (id, token, name) VALUES (?, ?, ?)').bind(
+			space,
+			token,
+			typeof said?.name === 'string' ? said.name : null
+		)
 	])
 	return space
 }
@@ -297,8 +303,6 @@ async function counted(env: Env, space: string, what: string) {
 	}
 }
 
-type Tally = Record<string, number>
-
 /**
  * What's happened, an hour at a time: how each read was answered, the webhooks taken and the
  * publishes found by the hourly look, for each space, and what's kept of it now.
@@ -313,24 +317,20 @@ async function stats(request: Request, env: Env) {
 			.bind(now - 24 * 7)
 			.all<{ space: string; hour: number; what: string; n: number }>(),
 		env.DB.prepare(
-			'SELECT s.id AS space, s.cv AS cv, (SELECT count(*) FROM entries e WHERE e.space = s.id) AS kept, (SELECT count(*) FROM entries e WHERE e.space = s.id AND e.stale = 1) AS stale, (SELECT max(stored) FROM entries e WHERE e.space = s.id) AS last FROM spaces s'
-		).all<{ space: string; cv: string | null; kept: number; stale: number; last: number | null }>()
-	])
-	const spaces: Record<
-		string,
-		{
-			version: string | null
+			'SELECT s.id AS space, s.name AS name, s.cv AS cv, (SELECT count(*) FROM entries e WHERE e.space = s.id) AS kept, (SELECT count(*) FROM entries e WHERE e.space = s.id AND e.stale = 1) AS stale, (SELECT max(stored) FROM entries e WHERE e.space = s.id) AS last FROM spaces s'
+		).all<{
+			space: string
+			name: string | null
+			cv: string | null
 			kept: number
 			stale: number
-			last_asked_storyblok: string | null
-			last_hour: Tally
-			last_day: Tally
-			last_week: Tally
-			hours: Array<{ hour: string; counts: Tally }>
-		}
-	> = {}
+			last: number | null
+		}>()
+	])
+	const spaces: Record<string, Seen> = {}
 	for (const each of held)
 		spaces[each.space] = {
+			name: each.name,
 			version: each.cv,
 			kept: each.kept,
 			stale: each.stale,
@@ -356,41 +356,8 @@ async function stats(request: Request, env: Env) {
 	}
 	if (url.searchParams.has('json')) return Response.json({ spaces }, { headers: { 'cache-control': 'no-store' } })
 
-	const said = (tally: Tally) =>
-		Object.entries(tally)
-			.sort(([, a], [, b]) => b - a)
-			.map(([what, n]) => `${what} ${n}`)
-			.join(', ') || 'nothing'
-	const share = (tally: Tally) => {
-		const free = (tally.hit ?? 0) + (tally.absent ?? 0) + (tally.stale ?? 0)
-		const all = free + (tally.miss ?? 0) + (tally.refused ?? 0)
-		return all ? `${Math.round((free / all) * 1000) / 10}% of ${all} reads cost Storyblok nothing` : 'no reads'
-	}
-	const lines = [
-		'storyloco-reads',
-		'',
-		'hit: answered from what is kept    miss: asked of Storyblok, and kept',
-		'absent: no story there, by the link tree    pass: a draft or release, sent on',
-		'stale: Storyblok refused, the last answer served    refused: it refused and nothing was kept',
-		'purge some / purge all: a webhook taken    moved: a publish found with no webhook'
-	]
-	for (const [id, of] of Object.entries(spaces)) {
-		const worry = (of.last_day.stale ?? 0) + (of.last_day.refused ?? 0)
-		lines.push(
-			'',
-			`space ${id}`,
-			`  kept ${of.kept} answers, ${of.stale} stale; last asked Storyblok ${of.last_asked_storyblok ?? 'never'}`,
-			`  last hour: ${said(of.last_hour)}`,
-			`  last day:  ${said(of.last_day)}`,
-			`             ${share(of.last_day)}`,
-			`  last week: ${said(of.last_week)}`,
-			...(worry ? [`  !! Storyblok refused ${worry} reads in the last day`] : []),
-			'  by the hour (UTC):',
-			...of.hours.map(({ hour, counts }) => `    ${hour}  ${said(counts)}`)
-		)
-	}
-	return new Response(lines.join('\n') + '\n', {
-		headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' }
+	return new Response(page(spaces), {
+		headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }
 	})
 }
 

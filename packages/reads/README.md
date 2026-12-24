@@ -26,7 +26,7 @@ what it changed" in the README at the root.
 
 ## Seeing that it works
 
-`GET /stats?key=<PURGE_KEY>` says, for each space, what's kept and how reads were answered over
-the last hour, day and week, and hour by hour for two days; `&json` for the same as JSON. Hits
-should dwarf misses, and misses follow a publish. Any `stale` or `refused` means Storyblok is
-refusing the space.
+`GET /stats?key=<PURGE_KEY>` is a page that says, for each space, whether it's working, what
+share of the last day's reads were answered without asking Storyblok, and how reads were answered
+hour by hour for two days; `&json` for the figures alone. Saved answers should dwarf fetched ones,
+and fetched ones follow a publish. If Storyblok is refusing the space, the page says so first.

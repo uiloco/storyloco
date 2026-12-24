@@ -65,7 +65,7 @@ function storyblok() {
 			to.searchParams.set('cv', String(state.cv))
 			return new Response(null, { status: 301, headers: { location: String(to) } })
 		}
-		if (path === 'spaces/me') return at({ space: { id: SPACE, language_codes: [] } })
+		if (path === 'spaces/me') return at({ space: { id: SPACE, name: 'Test space', language_codes: [] } })
 		if (path === 'links')
 			return at(
 				{
@@ -308,10 +308,11 @@ test('what happened is counted by the hour, and shown to whoever has the key', a
 	expect(spaces[SPACE].last_hour).toEqual(spaces[SPACE].last_week)
 	expect(spaces[SPACE].hours.length).toBe(1)
 
-	const text = await (await stats(`key=${KEY}`)).text()
-	expect(text).toContain(`space ${SPACE}`)
-	expect(text).toContain('60% of 5 reads cost Storyblok nothing')
-	expect(text).toContain('!! Storyblok refused 2 reads in the last day')
+	const html = await (await stats(`key=${KEY}`)).text()
+	expect(html).toContain('<h2>Test space</h2>')
+	expect(html).toContain('Storyblok is refusing this space')
+	expect(html).toContain('<p class="big">40%</p>')
+	expect(html).toContain('of 5 reads were answered without asking Storyblok')
 
 	// a token of a space not served here is counted nowhere
 	await get('stories/about', 'other')
