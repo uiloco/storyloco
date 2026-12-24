@@ -731,6 +731,44 @@ describe("purge", () => {
 		}
 	})
 
+	test("a read cache the site reads through is told of a change before anything is purged", async () => {
+		const order: Array<string> = []
+		const real = globalThis.fetch
+		let failing = false
+		globalThis.fetch = (async (url: string, init?: RequestInit) => {
+			order.push(`told ${url} ${JSON.parse(String(init?.body)).action}`)
+			if (failing) throw new Error("unreachable")
+			return new Response("{}")
+		}) as never
+		try {
+			const handle = purge({
+				invalidate: () => void order.push("purged"),
+				secret: SECRET,
+				settle: 0,
+				reads: "https://reads.test/purge?key=k",
+			})
+			const to = (body: string, key = SECRET) =>
+				({
+					request: new Request(`${SITE}/__storyloco/purge?key=${key}`, { method: "POST", body }),
+				}) as never
+			expect((await handle(to(published))).status).toBe(200)
+			expect(order).toEqual(["told https://reads.test/purge?key=k published", "purged"])
+
+			// what doesn't change the site isn't passed on, nor is anything from a wrong key
+			order.length = 0
+			await handle(to(JSON.stringify({ action: "created", asset_id: 7, space_id: 1 })))
+			expect((await handle(to(published, "no"))).status).toBe(401)
+			expect(order).toEqual([])
+
+			// a cache that can't be told doesn't cost the purge
+			failing = true
+			expect((await handle(to(published))).status).toBe(200)
+			expect(order.at(-1)).toBe("purged")
+		} finally {
+			globalThis.fetch = real
+		}
+	})
+
 	test("what doesn't change the site doesn't purge, nor does anything that isn't a webhook", async () => {
 		const calls: Array<unknown> = []
 		const handle = purge({ invalidate: (tags) => void calls.push(tags), settle: 0 })

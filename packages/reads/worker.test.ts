@@ -1,0 +1,298 @@
+// The Worker through its real handlers, against a stubbed Storyblok and SQLite standing in for D1.
+import { Database as Sqlite } from "bun:sqlite"
+import { expect, test } from "bun:test"
+import { readFileSync } from "node:fs"
+import { type Env, SAID, serving } from "./worker"
+
+const SPACE = 77
+const TOKEN = "public-token"
+const KEY = "purge-key"
+
+/** D1, as far as the Worker uses it */
+function d1() {
+	const db = new Sqlite(":memory:")
+	db.exec(readFileSync(new URL("./schema.sql", import.meta.url), "utf8"))
+	const statement = (sql: string, values: Array<unknown> = []) => ({
+		bind: (...given: Array<unknown>) => statement(sql, given),
+		first: async () => db.query(sql).get(...(values as [])) ?? null,
+		all: async () => ({ results: db.query(sql).all(...(values as [])) }),
+		run: async () => void db.query(sql).run(...(values as [])),
+	})
+	return {
+		db,
+		prepare: (sql: string) => statement(sql),
+		batch: async (statements: Array<{ run: () => Promise<unknown> }>) => {
+			db.exec("BEGIN")
+			for (const each of statements) await each.run()
+			db.exec("COMMIT")
+		},
+	}
+}
+
+type Story = { id: number; uuid: string; full_slug: string; content: Record<string, unknown> }
+
+/** Storyblok: a space of stories at a cache version, counting what reaches it */
+function storyblok() {
+	const state = {
+		cv: 1000,
+		stories: [
+			{ id: 1, uuid: "u-1", full_slug: "home", content: { component: "page", title: "Home" } },
+			{ id: 2, uuid: "u-2", full_slug: "about", content: { component: "page", title: "About" } },
+			{ id: 3, uuid: "u-3", full_slug: "news/one", content: { component: "post", title: "One" } },
+		] as Array<Story>,
+		asked: [] as Array<string>,
+		/** What every read is answered with instead, once the space is past its allowance */
+		refusing: undefined as number | undefined,
+		down: false,
+	}
+	const ask = (async (input: RequestInfo | URL, init?: RequestInit) => {
+		const url = new URL(String(input))
+		const path = url.pathname.replace(/^\/v2\/cdn\//, "")
+		state.asked.push(`${path}${url.searchParams.get("cv") ? "" : " (no version)"}`)
+		if (state.down) throw new Error("unreachable")
+		if (state.refusing) return new Response("Over the limit", { status: state.refusing })
+		if (url.searchParams.get("token") !== TOKEN)
+			return new Response("Unauthorized", { status: 401 })
+		const at = (body: unknown, headers: Record<string, string> = {}) => {
+			const answer = Response.json(body, { headers })
+			// where it was answered from, as after Storyblok sends a read on to the newest version
+			const said = new URL(url)
+			said.searchParams.set("cv", String(state.cv))
+			Object.defineProperty(answer, "url", { value: String(said) })
+			return answer
+		}
+		if (init?.redirect === "manual") {
+			const to = new URL(url)
+			to.searchParams.set("cv", String(state.cv))
+			return new Response(null, { status: 301, headers: { location: String(to) } })
+		}
+		if (path === "spaces/me") return at({ space: { id: SPACE, language_codes: [] } })
+		if (path === "links")
+			return at(
+				{
+					links: Object.fromEntries(
+						state.stories.map((story) => [
+							story.uuid,
+							{ id: story.id, uuid: story.uuid, slug: story.full_slug, is_folder: false },
+						])
+					),
+				},
+				{ total: String(state.stories.length) }
+			)
+		if (path === "stories") {
+			const under = url.searchParams.get("starts_with") ?? ""
+			const stories = state.stories.filter((story) => story.full_slug.startsWith(under))
+			return at({ stories, cv: state.cv, rels: [], links: [] }, { total: String(stories.length) })
+		}
+		const story = state.stories.find((each) => `stories/${each.full_slug}` === path)
+		if (!story) return new Response('["This record could not be found"]', { status: 404 })
+		return at({ story, cv: state.cv, rels: [], links: [] })
+	}) as typeof fetch
+	return { state, ask }
+}
+
+function worker() {
+	const sb = storyblok()
+	const db = d1()
+	const env = { DB: db, PURGE_KEY: KEY, SPACES: String(SPACE) } as unknown as Env
+	const handlers = serving(sb.ask)
+	const get = async (path: string, token = TOKEN) => {
+		const answer = await handlers.fetch(
+			new Request(
+				`https://reads.test/v2/cdn/${path}${path.includes("?") ? "&" : "?"}token=${token}`
+			),
+			env
+		)
+		const text = await answer.text()
+		let body: any = text
+		try {
+			body = JSON.parse(text)
+		} catch {}
+		return { status: answer.status, how: answer.headers.get(SAID), body, headers: answer.headers }
+	}
+	const purge = (event: Record<string, unknown>, key = KEY) =>
+		handlers.fetch(
+			new Request(`https://reads.test/purge?key=${key}`, {
+				method: "POST",
+				body: JSON.stringify({ space_id: SPACE, ...event }),
+			}),
+			env
+		)
+	/** A publish in Storyblok, and its webhook */
+	const publish = async (id: number, title: string, told = true) => {
+		const story = sb.state.stories.find((each) => each.id === id)!
+		story.content = { ...story.content, title }
+		sb.state.cv++
+		if (told)
+			await purge({
+				action: "published",
+				story_id: id,
+				story_uuid: story.uuid,
+				full_slug: story.full_slug,
+			})
+	}
+	const asked = (from = 0) =>
+		sb.state.asked.slice(from).filter((path) => !/^(spaces\/me|links)/.test(path))
+	return { ...sb, db, env, handlers, get, purge, publish, asked }
+}
+
+test("an answer is asked of Storyblok once, then served as it was sent", async () => {
+	const { get, asked } = worker()
+	const first = await get("stories/about?version=published")
+	expect([first.status, first.how, first.body.story.content.title]).toEqual([200, "miss", "About"])
+	const again = await get("stories/about?version=published&cv=5&at=123")
+	expect([again.status, again.how, again.body.story.content.title]).toEqual([200, "hit", "About"])
+	expect(again.headers.get("access-control-allow-origin")).toBe("*")
+	const list = await get("stories?starts_with=news/")
+	expect([list.how, list.headers.get("total")]).toEqual(["miss", "1"])
+	expect((await get("stories?starts_with=news/")).headers.get("total")).toBe("1")
+	// the link tree, read first to know which slugs there are, says the version too
+	expect(asked()).toEqual(["stories/about", "stories"])
+})
+
+test("a publish makes stale what that story reaches, and leaves the rest", async () => {
+	const { get, publish, asked, state } = worker()
+	for (const path of ["stories/about", "stories/home", "stories?starts_with=news/", "stories"])
+		await get(path)
+	const before = state.asked.length
+	await publish(2, "About us")
+
+	const about = await get("stories/about")
+	expect([about.how, about.body.story.content.title]).toEqual(["miss", "About us"])
+	expect((await get("stories/home")).how).toBe("hit")
+	// a list under another folder is untouched; one no folder bounds is any publish's
+	expect((await get("stories?starts_with=news/")).how).toBe("hit")
+	expect((await get("stories")).how).toBe("miss")
+	expect(asked(before)).toEqual(["stories/about", "stories"])
+})
+
+test("anything but a story's publish makes everything stale", async () => {
+	const { get, purge } = worker()
+	await get("stories/about")
+	await get("stories/home")
+	const answer = await purge({ action: "moved", story_id: 2 })
+	expect(await answer.json()).toEqual({ stale: "all" })
+	expect((await get("stories/about")).how).toBe("miss")
+	expect((await get("stories/home")).how).toBe("miss")
+})
+
+test("only the webhook's key makes anything stale, and only for a space served here", async () => {
+	const { get, purge } = worker()
+	await get("stories/about")
+	expect((await purge({ action: "moved" }, "wrong")).status).toBe(403)
+	expect(await (await purge({ action: "moved", space_id: 5 })).json()).toEqual({ stale: "nothing" })
+	expect((await get("stories/about")).how).toBe("hit")
+})
+
+test("a publish no webhook told of is seen by the version having moved", async () => {
+	const { get, publish, handlers, env } = worker()
+	await get("stories/about")
+	await get("stories/home")
+	await publish(2, "About us", false)
+	// nothing asks Storyblok meanwhile, so nothing's noticed until the hourly look
+	expect((await get("stories/about")).body.story.content.title).toBe("About")
+	await handlers.scheduled(null, env)
+	expect((await get("stories/about")).body.story.content.title).toBe("About us")
+	expect((await get("stories/home")).how).toBe("miss")
+
+	// and by a read that Storyblok answers at a newer version than was kept
+	await publish(1, "Welcome", false)
+	expect((await get("stories/news/one")).how).toBe("miss")
+	expect((await get("stories/home")).body.story.content.title).toBe("Welcome")
+})
+
+test("when Storyblok refuses or can't be reached, what was kept is served", async () => {
+	for (const failing of [{ refusing: 403 }, { refusing: 429 }, { refusing: 404 }, { down: true }]) {
+		const { get, publish, state } = worker()
+		await get("stories/about")
+		await get("stories/home")
+		await publish(2, "About us")
+		Object.assign(state, failing)
+
+		const stale = await get("stories/about")
+		expect([stale.status, stale.how, stale.body.story.content.title]).toEqual([
+			200,
+			"stale",
+			"About",
+		])
+		expect((await get("stories/home")).how).toBe("hit")
+		// nothing was kept of this one: Storyblok's refusal is all there is to give
+		expect((await get("stories?starts_with=zz/")).how).toBe("refused")
+
+		Object.assign(state, { refusing: undefined, down: false })
+		expect((await get("stories/about")).body.story.content.title).toBe("About us")
+	}
+})
+
+test("a story unpublished is gone here too, once Storyblok says so while still answering", async () => {
+	const { get, purge, state } = worker()
+	await get("stories/about")
+	state.stories = state.stories.filter((story) => story.id !== 2)
+	state.cv++
+	await purge({ action: "unpublished", story_id: 2 })
+	expect((await get("stories/about")).status).toBe(404)
+})
+
+test("a slug with no published story is answered here, without asking Storyblok", async () => {
+	const { get, asked, state, publish } = worker()
+	const missing = await get("stories/wp-login.php")
+	expect([missing.status, missing.how, missing.body]).toEqual([
+		404,
+		"absent",
+		["This record could not be found"],
+	])
+	await get("stories/also-nothing")
+	expect(asked()).toEqual([])
+	// a draft there is Storyblok's to answer
+	expect((await get("stories/wp-login.php?version=draft")).how).toBe("pass")
+
+	// one published there since is found: the tree went stale with the publish
+	state.stories.push({ id: 9, uuid: "u-9", full_slug: "new", content: { title: "New" } })
+	await publish(9, "New")
+	expect((await get("stories/new")).body.story.content.title).toBe("New")
+})
+
+test("drafts and releases pass through, and nothing's kept of them", async () => {
+	const { get, state } = worker()
+	for (const path of ["stories/about?version=draft", "stories/about?from_release=4"]) {
+		expect((await get(path)).how).toBe("pass")
+		expect((await get(path)).how).toBe("pass")
+	}
+	expect(state.asked.filter((path) => path.startsWith("stories/about")).length).toBe(4)
+})
+
+test("a token of a space not served here is refused, and one Storyblok doesn't know is its to answer", async () => {
+	const { get, env } = worker()
+	expect((await get("stories/about", "other")).status).toBe(401)
+	;(env as { SPACES: string }).SPACES = "5"
+	expect((await get("stories/about")).status).toBe(403)
+})
+
+test("an answer read while something went stale is kept as stale", async () => {
+	const { get, purge, state, handlers, env } = worker()
+	await get("stories/home")
+	const real = state.stories[1]!
+	// the publish and its webhook land while the read of the old answer is on its way back
+	const slow = serving((async (input: RequestInfo | URL, init?: RequestInit) => {
+		const url = new URL(String(input))
+		if (url.pathname.endsWith("stories/about")) {
+			const answer = Response.json({
+				story: { ...real, content: { title: "Before" } },
+				cv: state.cv,
+			})
+			Object.defineProperty(answer, "url", { value: `${url}&cv=${state.cv}` })
+			state.cv++
+			await purge({ action: "published", story_id: 2, story_uuid: "u-2", full_slug: "about" })
+			return answer
+		}
+		return storyblok().ask(input, init)
+	}) as typeof fetch)
+	const answer = await slow.fetch(
+		new Request(`https://reads.test/v2/cdn/stories/about?token=${TOKEN}`),
+		env
+	)
+	expect(((await answer.json()) as Story & { story: Story }).story.content.title).toBe("Before")
+	void handlers
+	real.content = { title: "After" }
+	expect((await get("stories/about")).body.story.content.title).toBe("After")
+})

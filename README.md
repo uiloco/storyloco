@@ -60,15 +60,15 @@ A React site needs none of the Svelte side: see [Use with React and Next.js](#us
 
 ```typescript
 // Import specific plugin types
-import type { Video } from 'storyloco/mux'
-import type { Heading } from 'storyloco/heading'
-import type { Link } from 'storyloco/link'
-import type { Input } from 'storyloco/input'
-import type { Asset } from 'storyloco/asset'
-import type { SEO } from 'storyloco/seo'
+import type { Video } from "storyloco/mux"
+import type { Heading } from "storyloco/heading"
+import type { Link } from "storyloco/link"
+import type { Input } from "storyloco/input"
+import type { Asset } from "storyloco/asset"
+import type { SEO } from "storyloco/seo"
 
 // Or import everything
-import type { Video, Heading, Link, Input, Asset, SEO } from 'storyloco'
+import type { Video, Heading, Link, Input, Asset, SEO } from "storyloco"
 ```
 
 ### Describe the Organisation
@@ -78,41 +78,41 @@ site-wide settings, include the group in the field's schema, and the field gains
 Organisation section. Every other `seo()` field is unchanged.
 
 ```typescript
-import { block, seo } from 'storyloco/schema'
+import { block, seo } from "storyloco/schema"
 
-block('layout', { seo: seo({ include: ['organization'] }) })
+block("layout", { seo: seo({ include: ["organization"] }) })
 ```
 
 The value gains one optional key, `organization`, with everything in it optional:
 
 ```typescript
-import type { Organization } from 'storyloco/seo'
+import type { Organization } from "storyloco/seo"
 
 const value: Organization = {
-	legal_name: 'EA Technology Limited',
-	founding_date: '1966-04-01',
-	description: 'Power engineering consultancy.',
-	disambiguating_description: 'UK power engineering firm, not the US IT firm EA Technologies.',
-	same_as: ['https://www.linkedin.com/company/ea-technology'],
-	brands: ['VisNet', 'Fundamentals'],
+	legal_name: "EA Technology Limited",
+	founding_date: "1966-04-01",
+	description: "Power engineering consultancy.",
+	disambiguating_description: "UK power engineering firm, not the US IT firm EA Technologies.",
+	same_as: ["https://www.linkedin.com/company/ea-technology"],
+	brands: ["VisNet", "Fundamentals"],
 	entities: [
 		{
-			name: 'EA Technology Limited',
-			street: 'Capenhurst Technology Park, Capenhurst',
-			locality: 'Chester',
-			postal_code: 'CH1 6ES',
-			country: 'GB',
-			head_office: true
+			name: "EA Technology Limited",
+			street: "Capenhurst Technology Park, Capenhurst",
+			locality: "Chester",
+			postal_code: "CH1 6ES",
+			country: "GB",
+			head_office: true,
 		},
 		{
-			name: 'EA Technology, LLC',
-			street: '400 Morris Avenue, Suite 240',
-			locality: 'Denville',
-			region: 'NJ',
-			postal_code: '07834',
-			country: 'US'
-		}
-	]
+			name: "EA Technology, LLC",
+			street: "400 Morris Avenue, Suite 240",
+			locality: "Denville",
+			region: "NJ",
+			postal_code: "07834",
+			country: "US",
+		},
+	],
 }
 ```
 
@@ -120,13 +120,13 @@ const value: Organization = {
 JSON-LD:
 
 ```typescript
-import { organization } from 'storyloco/seo'
+import { organization } from "storyloco/seo"
 
 const entity = organization(layout.content.seo?.organization, {
 	origin: url.origin,
 	logo: `${url.origin}/logo.png`,
-	name: 'EA Technology',
-	url: `${url.origin}/`
+	name: "EA Technology",
+	url: `${url.origin}/`,
 })
 ```
 
@@ -145,8 +145,8 @@ canonical address. Three helpers in `storyloco/seo` turn those into tags:
 
 ```svelte
 <script lang="ts">
-	import { page } from '$app/state'
-	import { canonical_url, robots } from 'storyloco/seo'
+	import { page } from "$app/state"
+	import { canonical_url, robots } from "storyloco/seo"
 
 	let { seo, origin } = $props() // the page's SEO field, and the production origin
 
@@ -177,9 +177,9 @@ version the request is for:
 
 ```typescript
 // src/routes/sitemap.xml/+server.ts
-import { storyblok } from '$lib/storyblok.server.js'
+import { storyblok } from "$lib/storyblok.server.js"
 
-export const GET = () => storyblok.sitemap({ origin: 'https://example.com', exclude: ['layout'] })
+export const GET = () => storyblok.sitemap({ origin: "https://example.com", exclude: ["layout"] })
 ```
 
 A story's URL is its full slug (a folder's start page without its slash, and `home` at `/`), never
@@ -192,21 +192,23 @@ it would list an address the site redirects or 404s. Left out are:
 Where routes don't follow the folders, say so. Every option has a default:
 
 ```typescript
-import { story_path } from 'storyloco/sitemap'
+import { story_path } from "storyloco/sitemap"
 
 storyblok.sitemap({
-	origin: 'https://example.com',
+	origin: "https://example.com",
 	// the path the site serves a story at, or null when no route renders it
-	path: story =>
-		story.full_slug.startsWith('products/items/') ? `/products/${story.slug}` : story_path(story.full_slug),
+	path: (story) =>
+		story.full_slug.startsWith("products/items/")
+			? `/products/${story.slug}`
+			: story_path(story.full_slug),
 	// a page that's there, but not worth listing
-	include: story => !story.full_slug.includes('/author'),
+	include: (story) => !story.full_slug.includes("/author"),
 	// where the SEO field is, when it isn't `content.seo`
-	seo: story => story.content.metatags,
+	seo: (story) => story.content.metatags,
 	// pages routes build without a story behind them
-	paths: ['/products'],
+	paths: ["/products"],
 	// stories to read, narrowed
-	params: { excluding_slugs: 'drafts/*' }
+	params: { excluding_slugs: "drafts/*" },
 })
 ```
 
@@ -218,19 +220,21 @@ and lists a category only when something is filed in it:
 ```typescript
 export const GET = () =>
 	storyblok.sitemap(
-		stories => {
-			const products = new Set(stories.filter(s => s.content.component === 'product').map(s => s.slug))
-			const filed = new Set(stories.flatMap(s => s.content.categories ?? []))
+		(stories) => {
+			const products = new Set(
+				stories.filter((s) => s.content.component === "product").map((s) => s.slug)
+			)
+			const filed = new Set(stories.flatMap((s) => s.content.categories ?? []))
 			return {
-				origin: 'https://example.com',
-				path: story =>
-					story.content.component === 'category' && products.has(story.slug)
+				origin: "https://example.com",
+				path: (story) =>
+					story.content.component === "category" && products.has(story.slug)
 						? null // the product of the same name is what the route serves
 						: story_path(story.full_slug),
-				include: story => story.content.component !== 'category' || filed.has(story.uuid)
+				include: (story) => story.content.component !== "category" || filed.has(story.uuid),
 			}
 		},
-		{ excluding_fields: 'body' } // the stories to read, narrowed
+		{ excluding_fields: "body" } // the stories to read, narrowed
 	)
 ```
 
@@ -248,12 +252,12 @@ of its own.
 Map spreadsheet cells or plain numbers to the currency field's stored shape, e.g. for a Management API import:
 
 ```ts
-import { to_currency } from 'storyloco/currency/utils'
+import { to_currency } from "storyloco/currency/utils"
 
-to_currency('£1,234.50') // currency defaults to GBP
+to_currency("£1,234.50") // currency defaults to GBP
 // { plugin: 'uiloco-currency', currency: 'GBP', amount: 1234.5, formatted: '£1,234.50' }
-to_currency('', 'GBP') // null
-to_currency('POA', 'GBP') // throws, as do negatives and too many decimal places
+to_currency("", "GBP") // null
+to_currency("POA", "GBP") // throws, as do negatives and too many decimal places
 ```
 
 `format_currency(amount, code)` gives the same `formatted` string the plugin writes.
@@ -263,16 +267,16 @@ to_currency('POA', 'GBP') // throws, as do negatives and too many decimal places
 Timed entries carry UTC instants, so the site formats them natively in the field's zone. All-day entries are dates, not moments: use `start_date`/`end_date` as they are.
 
 ```ts
-import type { DateEntry, Dates } from 'storyloco/dates'
+import type { DateEntry, Dates } from "storyloco/dates"
 
 const show = ({ timezone }: Dates, entry: DateEntry) =>
 	entry.utc_start
-		? new Intl.DateTimeFormat('en-GB', {
+		? new Intl.DateTimeFormat("en-GB", {
 				timeZone: timezone,
-				dateStyle: 'medium',
-				timeStyle: 'short'
+				dateStyle: "medium",
+				timeStyle: "short",
 			}).formatRange(new Date(entry.utc_start), new Date(entry.utc_end ?? entry.utc_start))
-		: [entry.start_date, entry.end_date].filter(Boolean).join(' – ')
+		: [entry.start_date, entry.end_date].filter(Boolean).join(" – ")
 ```
 
 ### Use Storyblok Client
@@ -282,13 +286,13 @@ const show = ({ timezone }: Dates, entry: DateEntry) =>
 **`$lib/storyblok.ts`:**
 
 ```typescript
-import { StoryblokClient } from 'storyloco'
-import { PUBLIC_STORYBLOK_ACCESS_TOKEN } from '$env/static/public'
+import { StoryblokClient } from "storyloco"
+import { PUBLIC_STORYBLOK_ACCESS_TOKEN } from "$env/static/public"
 
 export const client = new StoryblokClient({
 	token: PUBLIC_STORYBLOK_ACCESS_TOKEN,
-	relations: ['shared.items'],
-	components: import.meta.glob(['$blocks/**/*.svelte', '$templates/*.svelte'])
+	relations: ["shared.items"],
+	components: import.meta.glob(["$blocks/**/*.svelte", "$templates/*.svelte"]),
 })
 ```
 
@@ -302,9 +306,9 @@ proxy of your own that adds it, and give the client a stand-in:
 
 ```typescript
 export const client = new StoryblokClient({
-	token: 'proxy',
+	token: "proxy",
 	// the SDK wants a whole URL
-	api: { endpoint: `${browser ? location.origin : 'http://localhost'}/api/storyblok` }
+	api: { endpoint: `${browser ? location.origin : "http://localhost"}/api/storyblok` },
 })
 ```
 
@@ -319,10 +323,10 @@ the body of every 404 and 500 storyloco raises — it's typed against your own `
 ```typescript
 export const client = new StoryblokClient({
 	token: PUBLIC_STORYBLOK_ACCESS_TOKEN,
-	error: status => ({
-		message: status === 404 ? 'Story not found' : 'Storyblok request failed',
-		code: status === 404 ? 'NOT_FOUND' : 'STORYBLOK'
-	})
+	error: (status) => ({
+		message: status === 404 ? "Story not found" : "Storyblok request failed",
+		code: status === 404 ? "NOT_FOUND" : "STORYBLOK",
+	}),
 })
 ```
 
@@ -332,8 +336,8 @@ export const client = new StoryblokClient({
 
 ```svelte
 <script lang="ts">
-	import { Block } from 'storyloco'
-	import { client } from '$lib/storyblok.js'
+	import { Block } from "storyloco"
+	import { client } from "$lib/storyblok.js"
 
 	let { data: _data } = $props()
 
@@ -356,14 +360,14 @@ passing it as `blok` beside any other props.
 
 ```svelte
 <script lang="ts">
-	import { attrs } from 'storyloco'
+	import { attrs } from "storyloco"
 
-   // This is auto-generated by the Storyblok Schema plugin
-   import type { Blok, Hero } from '$lib/components.schema.js'
+	// This is auto-generated by the Storyblok Schema plugin
+	import type { Blok, Hero } from "$lib/components.schema.js"
 
-   interface Props {
-      blok: Blok<Hero>
-   }
+	interface Props {
+		blok: Blok<Hero>
+	}
 
 	let { blok } = $props()
 </script>
@@ -408,11 +412,11 @@ asset, resized by Storyblok's image service. Spread it:
 
 ```svelte
 <script lang="ts">
-	import { image } from 'storyloco'
+	import { image } from "storyloco"
 </script>
 
 <img {...image(blok.photo)} />
-<img {...image(blok.photo, { width: 1048, height: 587, loading: 'eager' })} />
+<img {...image(blok.photo, { width: 1048, height: 587, loading: "eager" })} />
 ```
 
 - A `srcset` of widths up to the asset's own, so a phone fetches and decodes an image its own
@@ -431,7 +435,7 @@ asset, resized by Storyblok's image service. Spread it:
 
 ```svelte
 <script lang="ts">
-	import { href, link_attrs } from 'storyloco'
+	import { href, link_attrs } from "storyloco"
 </script>
 
 <a {...link_attrs(blok.link)}>{blok.label}</a>
@@ -453,7 +457,7 @@ asset, resized by Storyblok's image service. Spread it:
 
 ```svelte
 <script lang="ts">
-	import { video } from 'storyloco/mux'
+	import { video } from "storyloco/mux"
 </script>
 
 <video {...video(blok.video)}></video>
@@ -482,8 +486,8 @@ since it reads the active request.
 **`$lib/storyblok.server.ts`:**
 
 ```typescript
-import { setup } from 'storyloco/server'
-import { client } from './storyblok.js'
+import { setup } from "storyloco/server"
+import { client } from "./storyblok.js"
 
 export const storyblok = setup(client)
 ```
@@ -491,19 +495,19 @@ export const storyblok = setup(client)
 Then anywhere on the server:
 
 ```typescript
-import { storyblok } from '$lib/storyblok.server.js'
+import { storyblok } from "$lib/storyblok.server.js"
 
 // A single story, with the client's `relations` resolved
-await storyblok.story('layout')
+await storyblok.story("layout")
 
 // A list. `total` is the unpaged count, for "showing n of m"
-const { stories, total } = await storyblok.stories({ content_type: 'blog', per_page: 2 })
+const { stories, total } = await storyblok.stories({ content_type: "blog", per_page: 2 })
 
 // Everything that matches, paged through the API's 100-per-page cap
-const products = await storyblok.all({ content_type: 'product' })
+const products = await storyblok.all({ content_type: "product" })
 
 // The link tree, flattened — Storyblok returns it keyed by uuid
-const links = await storyblok.links({ starts_with: 'blog/' })
+const links = await storyblok.links({ starts_with: "blog/" })
 ```
 
 Reads with a `content_type` are typed from your generated schema: the plugin registers
@@ -515,7 +519,7 @@ accepted and the content is the SDK's permissive type. An explicit type argument
 Your params are spread last, so any default can be overridden:
 
 ```typescript
-await storyblok.story('layout', { resolve_assets: 0 })
+await storyblok.story("layout", { resolve_assets: 0 })
 ```
 
 `story` treats a missing story as a 404. Where a slug is allowed not to exist, `find` returns
@@ -523,7 +527,7 @@ await storyblok.story('layout', { resolve_assets: 0 })
 
 ```typescript
 const product = await storyblok.find<Product>(`products/${slug}`)
-if (!product) error(404, 'Product not found')
+if (!product) error(404, "Product not found")
 ```
 
 The content type can be a union. Each member becomes its own story type, so `is_component`
@@ -531,18 +535,18 @@ can narrow the result — checking `story.content.component` yourself narrows on
 not the story:
 
 ```typescript
-import { is_component } from 'storyloco'
+import { is_component } from "storyloco"
 
 const story = await storyblok.find<Product | Category>(`products/${slug}`)
-if (is_component(story, 'product')) story.content.sku // ISbStoryData<Product>
-if (is_component(story, 'category')) story.content.description // ISbStoryData<Category>
+if (is_component(story, "product")) story.content.sku // ISbStoryData<Product>
+if (is_component(story, "category")) story.content.description // ISbStoryData<Category>
 ```
 
 It's callable too, for anything the methods don't cover:
 
 ```typescript
 const { client, version } = storyblok()
-await client.get('cdn/datasource_entries', { version })
+await client.get("cdn/datasource_entries", { version })
 ```
 
 Errors go through `client.handle_error`, so a missing story is a 404 and anything else a 500, shaped by the client's `error` option.
@@ -559,7 +563,7 @@ origin allowed on the app's page. `localhost` always is, and a pattern like
 
 ```typescript
 // hooks.server.ts
-import { editor } from 'storyloco/editor/server'
+import { editor } from "storyloco/editor/server"
 
 export const handle = sequence(editor, version /* , ...the rest */)
 ```
@@ -567,7 +571,7 @@ export const handle = sequence(editor, version /* , ...the rest */)
 ```svelte
 <!-- +layout.svelte -->
 <script lang="ts">
-	import { EditBar } from 'storyloco/editor'
+	import { EditBar } from "storyloco/editor"
 </script>
 
 <EditBar />
@@ -582,7 +586,7 @@ with `editor({ entry })`: a path, taken only where the site has no page, or a `?
 signs in to edit whichever page it's on, or a list of them.
 
 ```typescript
-export const handle = sequence(editor({ entry: ['/cms', '?edit'] }), version)
+export const handle = sequence(editor({ entry: ["/cms", "?edit"] }), version)
 ```
 
 A site with a Content Security Policy needs `wss://moxy.uilo.co` in its `connect-src`, for the
@@ -604,7 +608,7 @@ who asks with a bare `?_storyblok`, and the edit bar gives visitors a Draft | Pu
 
 ```typescript
 // before the password check: the visual editor's preview, editors and guests skip it
-if (event.locals.version === 'draft' && event.locals.preview !== 'staging') return resolve(event)
+if (event.locals.version === "draft" && event.locals.preview !== "staging") return resolve(event)
 ```
 
 A site serving several spaces checks a preview with the token of the space a request shows:
@@ -684,10 +688,14 @@ once editing's done. `<html data-storyloco-editing>` is set at the same times, f
 something hidden until an animation reveals it:
 
 ```svelte
-<h1 {@attach unless_editing((node) => {
-	const split = new SplitText(node, { type: "words" })
-	return () => split.revert()
-})}>{title}</h1>
+<h1
+	{@attach unless_editing((node) => {
+		const split = new SplitText(node, { type: "words" })
+		return () => split.revert()
+	})}
+>
+	{title}
+</h1>
 
 <style>
 	:global(html:not([data-storyloco-editing])) h1 {
@@ -708,8 +716,11 @@ their own, and a Storyblok preview onto `?_storyblok`:
 
 ```ts
 // middleware.ts
-export { default } from 'storyloco/middleware'
-export const config = { matcher: '/((?!_app/(?!remote/)|.*\\.(?!json$)\\w+$).*)', runtime: 'nodejs' }
+export { default } from "storyloco/middleware"
+export const config = {
+	matcher: "/((?!_app/(?!remote/)|.*\\.(?!json$)\\w+$).*)",
+	runtime: "nodejs",
+}
 ```
 
 Vercel reads `config` from the file itself, without following imports, so it stays a literal
@@ -746,10 +757,10 @@ How it does that depends on the CDN, which `answer` says:
   request was rewritten to. On Vercel it saves nothing.
 
 ```ts
-import { TRACKING, middleware } from 'storyloco/middleware'
+import { TRACKING, middleware } from "storyloco/middleware"
 
 // the site's own campaign parameter too; `tracking: false` leaves every address as it came
-export default middleware(undefined, { tracking: [...TRACKING, 'campaign'] })
+export default middleware(undefined, { tracking: [...TRACKING, "campaign"] })
 ```
 
 Vercel's CDN keeps a copy per region, and the middleware asks from the region the site's
@@ -768,8 +779,8 @@ does what the middleware does there, with no middleware file and nothing to add 
 
 ```ts
 // vite.config.ts
-import adapter from '@sveltejs/adapter-cloudflare'
-import { cached } from 'storyloco/vite'
+import adapter from "@sveltejs/adapter-cloudflare"
+import { cached } from "storyloco/vite"
 
 sveltekit({ adapter: cached(adapter()) })
 ```
@@ -781,13 +792,13 @@ preview's and every write go past the cache altogether. A publish purges it, thr
 webhook at `/__storyloco/purge`, with nothing to set up.
 
 ```ts
-import { TRACKING } from 'storyloco/middleware'
+import { TRACKING } from "storyloco/middleware"
 
 cached(adapter(), {
 	// each location a cached copy of its own, as `chosen` gives it in middleware
-	keys: [{ cookie: 'location', shared: 'all' }],
+	keys: [{ cookie: "location", shared: "all" }],
 	// the site's own campaign parameter too; `false` keeps every parameter in the key
-	tracking: [...TRACKING, 'campaign']
+	tracking: [...TRACKING, "campaign"],
 })
 ```
 
@@ -820,8 +831,11 @@ export const handle = sequence(storyloco(), …your own hooks)
 
 ```ts
 // middleware.ts
-export { default } from 'storyloco/middleware'
-export const config = { matcher: '/((?!_app/(?!remote/)|.*\\.(?!json$)\\w+$).*)', runtime: 'nodejs' }
+export { default } from "storyloco/middleware"
+export const config = {
+	matcher: "/((?!_app/(?!remote/)|.*\\.(?!json$)\\w+$).*)",
+	runtime: "nodejs",
+}
 ```
 
 `storyloco()` is `redirects`, `editor`, `version` and `cache` in the order they need; use them
@@ -897,12 +911,12 @@ storyloco({
 	cache: {
 		purge: {
 			remember: {
-				get: () => env.KV.get('links', 'json'),
-				set: links => env.KV.put('links', JSON.stringify(links)),
-				clear: () => env.KV.delete('links')
-			}
-		}
-	}
+				get: () => env.KV.get("links", "json"),
+				set: (links) => env.KV.put("links", JSON.stringify(links)),
+				clear: () => env.KV.delete("links"),
+			},
+		},
+	},
 })
 ```
 
@@ -923,9 +937,9 @@ Getting the most from it:
   filtered on a field of it). A site that does either turns it off, and every publish purges
   every page, as before 3.6:
 
-   ```ts
-   storyloco({ cache: { stories: false } })
-   ```
+  ```ts
+  storyloco({ cache: { stories: false } })
+  ```
 
 - **A site that purges a CDN of its own** (`purge.invalidate`) keeps the one tag, as its CDN
   was set up for, until it asks for more with `stories: true`: each response then carries
@@ -935,6 +949,21 @@ Getting the most from it:
 - **It goes by `AsyncLocalStorage`** to tell one request's reads from another's, which Node,
   Vercel and Cloudflare Workers (`nodejs_compat`) have. Without it every page is purged by any
   publish.
+
+**A publish that costs only what it changed.** Storyblok's own CDN keeps answers by the space's
+cache version, which every publish changes, so after one every read the site makes is counted
+once more, whatever was published. `packages/reads` is a Cloudflare Worker that stands in front
+of the Content Delivery API and keeps each published answer as Storyblok sent it, tagged with the
+stories it's made of. A publish makes stale only the answers that story reaches. A stale answer
+is kept until a new one replaces it, so when Storyblok refuses, as it does for a space past its
+allowance, the site goes on being served what it last had. Drafts, releases and the editor go
+straight to Storyblok.
+
+A site reads through it with `new StoryblokClient({ api: { endpoint: "https://<worker>/v2" } })`,
+and sets `STORYLOCO_READS_PURGE` to `https://<worker>/purge?key=<its PURGE_KEY>`: the webhook
+above is then passed on to the Worker before any page is purged, so one rendered again is made of
+what's new. The Worker serves only the spaces named in its `SPACES`, and looks at each one's
+version hourly for a publish it wasn't told of.
 
 **One webhook for the space.** Storyblok plans count webhooks, so this one can stand in for moxy's
 too. Add `&moxy=<key>` to its address, the key from the address of the webhook the Redirects tool
@@ -950,16 +979,23 @@ it back:
 
 ```ts
 // src/lib/location.ts
-export const LOCATION = { cookie: 'location', values: ['all', 'woking', 'guildford'], shared: 'all' } as const
+export const LOCATION = {
+	cookie: "location",
+	values: ["all", "woking", "guildford"],
+	shared: "all",
+} as const
 
 // middleware.ts
-import { EDITORS, PREVIEW, chosen, middleware } from 'storyloco/middleware'
-import { LOCATION } from './src/lib/location'
+import { EDITORS, PREVIEW, chosen, middleware } from "storyloco/middleware"
+import { LOCATION } from "./src/lib/location"
 
 export default middleware([PREVIEW, EDITORS, chosen(LOCATION)])
 
 // hooks.server.ts, in a hook after `storyloco()`
-event.locals.location = choice(event, { ...LOCATION, asked: event.url.searchParams.get('location') })
+event.locals.location = choice(event, {
+	...LOCATION,
+	asked: event.url.searchParams.get("location"),
+})
 ```
 
 A visitor who hasn't chosen carries no cookie and shares one copy with everyone else; the cookie
@@ -970,9 +1006,9 @@ answered, as far as anyone can tell. Say so, or the gap is served to everyone un
 expires:
 
 ```ts
-import { uncached } from 'storyloco/server'
+import { uncached } from "storyloco/server"
 
-export const get_form = query(schema, async id => {
+export const get_form = query(schema, async (id) => {
 	const form = await hubspot(id).catch(() => null)
 	if (!form) uncached()
 	return form
@@ -985,16 +1021,16 @@ export const get_form = query(schema, async id => {
 storyloco({
 	cache: {
 		// how long the CDN keeps a page before it's rendered again; an hour by default
-		keep: '1 day',
+		keep: "1 day",
 		// or the whole Cache-Control, which wins over `keep`; this is the default
-		policy: 'max-age=0, s-maxage=3600, stale-while-revalidate=86400',
+		policy: "max-age=0, s-maxage=3600, stale-while-revalidate=86400",
 		// remote functions to share that read something other than content, like a form's fields
-		queries: ['get_form'],
+		queries: ["get_form"],
 		// off for a site that can't tell a missing page from a failed read
 		not_found: false,
 		// the site's own say
-		when: event => !event.url.pathname.startsWith('/account')
-	}
+		when: (event) => !event.url.pathname.startsWith("/account"),
+	},
 })
 ```
 
@@ -1023,7 +1059,7 @@ Six small files set it up, and after them a block is one file: its component and
 **`next.config.ts`**, wrapped:
 
 ```typescript
-import { storyloco } from 'storyloco/next/config'
+import { storyloco } from "storyloco/next/config"
 
 export default storyloco({
 	// your own config, as it was
@@ -1038,12 +1074,12 @@ of the deployment.
 `blocks`, each the block it's named for:
 
 ```typescript
-import { StoryblokClient } from 'storyloco/react'
+import { StoryblokClient } from "storyloco/react"
 
 export const client = new StoryblokClient({
 	// the token is STORYBLOK_ACCESS_TOKEN unless one is passed
-	components: import.meta.glob('../blocks/*.tsx', { eager: true }),
-	relations: ['article.author']
+	components: import.meta.glob("../blocks/*.tsx", { eager: true }),
+	relations: ["article.author"],
 })
 ```
 
@@ -1055,8 +1091,8 @@ Turbopack's; with webpack, name them: `components: { page: Page, hero: Hero }`.
 components a site renders with:
 
 ```typescript
-import { setup } from 'storyloco/next'
-import { client } from './storyblok'
+import { setup } from "storyloco/next"
+import { client } from "./storyblok"
 
 export const storyblok = setup(client)
 export const { EditBar, Story } = storyblok
@@ -1065,12 +1101,12 @@ export const { EditBar, Story } = storyblok
 **`proxy.ts`**, which tells editors and previews from visitors before a page is reached:
 
 ```typescript
-import { storyloco } from 'storyloco/next/proxy'
+import { storyloco } from "storyloco/next/proxy"
 
 export const proxy = storyloco()
 
 export const config = {
-	matcher: ['/((?!api|_next/static|_next/image|favicon.ico|sitemap.xml|robots.txt).*)']
+	matcher: ["/((?!api|_next/static|_next/image|favicon.ico|sitemap.xml|robots.txt).*)"],
 }
 ```
 
@@ -1078,7 +1114,7 @@ export const config = {
 signing in and out, shared drafts, the editor's files and Storyblok's webhook:
 
 ```typescript
-import { storyblok } from '@/lib/storyblok.server'
+import { storyblok } from "@/lib/storyblok.server"
 
 export const { GET, POST } = storyblok.handlers
 ```
@@ -1086,7 +1122,7 @@ export const { GET, POST } = storyblok.handlers
 **`app/layout.tsx`**, with the edit bar once, after the page:
 
 ```tsx
-import { EditBar } from '@/lib/storyblok.server'
+import { EditBar } from "@/lib/storyblok.server"
 
 export default function Layout({ children }: { children: React.ReactNode }) {
 	return (
@@ -1104,14 +1140,14 @@ Then a page is a read and a `Story`:
 
 ```tsx
 // app/[[...slug]]/page.tsx
-import { Story, storyblok } from '@/lib/storyblok.server'
+import { Story, storyblok } from "@/lib/storyblok.server"
 
 type Props = { params: Promise<{ slug?: Array<string> }> }
 
 export default async function Page({ params }: Props) {
 	const { slug } = await params
 	// a missing story is notFound()
-	return <Story story={await storyblok.story(slug?.join('/') || 'home')} />
+	return <Story story={await storyblok.story(slug?.join("/") || "home")} />
 }
 ```
 
@@ -1122,8 +1158,8 @@ published where there's no request to ask who's looking, as a site is built:
 export async function generateStaticParams() {
 	const links = await storyblok.links()
 	return links
-		.filter(link => !link.is_folder)
-		.map(link => ({ slug: link.slug === 'home' ? [] : link.slug.split('/') }))
+		.filter((link) => !link.is_folder)
+		.map((link) => ({ slug: link.slug === "home" ? [] : link.slug.split("/") }))
 }
 ```
 
@@ -1135,24 +1171,24 @@ A block is its schema and the component that takes its `blok`, in one file:
 
 ```tsx
 // blocks/hero.tsx
-import { attrs, image, link_attrs, Blocks, RichText, Video } from 'storyloco/react'
-import { s, type Props } from 'storyloco/schema'
+import { attrs, image, link_attrs, Blocks, RichText, Video } from "storyloco/react"
+import { s, type Props } from "storyloco/schema"
 
-export const schema = s.block('hero', {
+export const schema = s.block("hero", {
 	headline: s.text({ required: true }),
 	photo: s.asset(),
 	text: s.richtext(),
 	link: s.link(),
 	label: s.text(),
 	film: s.mux(),
-	columns: s.bloks(['column'])
+	columns: s.bloks(["column"]),
 })
 
-export function Hero({ blok }: Props<'hero'>) {
+export function Hero({ blok }: Props<"hero">) {
 	return (
 		<section {...attrs(blok)}>
 			<h1>{blok.headline}</h1>
-			<img {...image(blok.photo, { width: 1200, height: 675 })} alt={blok.photo?.alt ?? ''} />
+			<img {...image(blok.photo, { width: 1200, height: 675 })} alt={blok.photo?.alt ?? ""} />
 			<RichText doc={blok.text} className="prose" />
 			<a {...link_attrs(blok.link)}>{blok.label}</a>
 			<Video video={blok.film} />
@@ -1192,18 +1228,20 @@ The helpers that aren't Svelte's work as they are: `storyloco/seo`, `storyloco/s
 `storyloco/currency/utils` and every field's types. A page's metadata, from its SEO field:
 
 ```tsx
-import type { Metadata } from 'next'
-import { canonical_url, robots } from 'storyloco/seo'
+import type { Metadata } from "next"
+import { canonical_url, robots } from "storyloco/seo"
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
 	const { slug } = await params
-	const story = await storyblok.find(slug?.join('/') || 'home')
+	const story = await storyblok.find(slug?.join("/") || "home")
 	const seo = story?.content.seo
 	return {
 		title: seo?.title || story?.name,
 		description: seo?.description,
 		robots: robots(seo),
-		alternates: { canonical: canonical_url('https://example.com', `/${slug?.join('/') ?? ''}`, seo?.canonical) }
+		alternates: {
+			canonical: canonical_url("https://example.com", `/${slug?.join("/") ?? ""}`, seo?.canonical),
+		},
 	}
 }
 ```
@@ -1228,10 +1266,10 @@ With `cacheComponents`, a read inside `'use cache'` can't ask who's looking, so 
 pass the version in. `storyblok.tags` is what the webhook revalidates:
 
 ```tsx
-import { cacheTag } from 'next/cache'
+import { cacheTag } from "next/cache"
 
-async function read(slug: string, version: 'draft' | 'published') {
-	'use cache'
+async function read(slug: string, version: "draft" | "published") {
+	"use cache"
 	cacheTag(...storyblok.tags)
 	return storyblok.find(slug, { version })
 }
@@ -1272,9 +1310,9 @@ page to take part:
 
 ```tsx
 // components/story.tsx
-'use client'
-import '@/lib/storyblok' // the client and its components, in the browser too
-import { Block, useStory, type Story } from 'storyloco/react'
+"use client"
+import "@/lib/storyblok" // the client and its components, in the browser too
+import { Block, useStory, type Story } from "storyloco/react"
 
 export function StoryView({ story }: { story: Story }) {
 	return <Block blok={useStory(story).content} />
@@ -1286,12 +1324,12 @@ Its blocks are then Client Components. Both can live in one site, page by page.
 For a block that behaves differently while it's being edited:
 
 ```tsx
-'use client'
-import { useEditing, useEditor, useUnlessEditing } from 'storyloco/react'
+"use client"
+import { useEditing, useEditor, useUnlessEditing } from "storyloco/react"
 
 const editing = useEditing() // true in edit mode, and inside Storyblok's Visual Editor
 const { user, story } = useEditor() // who's signed in, and the page's story with its publish status
-const carousel = useUnlessEditing(node => start_carousel(node)) // a ref callback, left off while editing
+const carousel = useUnlessEditing((node) => start_carousel(node)) // a ref callback, left off while editing
 ```
 
 `signin()`, `signout()`, `set_editing()` and `publish()` are there for a site's own controls,
@@ -1305,19 +1343,19 @@ would rather write `<storyblok.EditBar />`.
 // proxy.ts
 storyloco({
 	// ways in to edit mode: paths the site has no page at, or a ?param on any page
-	entry: ['/admin', '?edit'],
+	entry: ["/admin", "?edit"],
 	// redirects from the space's `redirects` datasource (or the one named), live within a minute
 	redirects: true,
 	// the site's own proxy, for every request storyloco has nothing to say about
-	next: request => (request.nextUrl.pathname.startsWith('/account') ? guard(request) : undefined),
+	next: (request) => (request.nextUrl.pathname.startsWith("/account") ? guard(request) : undefined),
 	// where the route handler is, when it isn't app/api/storyloco
-	handlers: '/api/storyloco'
+	handlers: "/api/storyloco",
 })
 
 // lib/storyblok.server.ts
 setup(client, {
-	space: '123456', // STORYBLOK_SPACE_ID, or else the one the token reads from
-	purge: { secret, tags: ['storyloco'], actions } // or false, for a site that revalidates by itself
+	space: "123456", // STORYBLOK_SPACE_ID, or else the one the token reads from
+	purge: { secret, tags: ["storyloco"], actions }, // or false, for a site that revalidates by itself
 })
 ```
 
@@ -1363,8 +1401,8 @@ can keep its list longer, as the SvelteKit hook can: `redirects: { refresh_every
 ### Use Shared Components
 
 ```typescript
-import { Input, Label, Switch, Skeleton, Select, Separator } from 'storyloco/shared'
-import { cn } from 'storyloco/shared/utils'
+import { Input, Label, Switch, Skeleton, Select, Separator } from "storyloco/shared"
+import { cn } from "storyloco/shared/utils"
 ```
 
 ### Vite Plugins
@@ -1375,15 +1413,15 @@ Automatically generate TypeScript types from your Storyblok components during de
 
 ```typescript
 // vite.config.ts
-import { schema } from 'storyloco/vite'
+import { schema } from "storyloco/vite"
 
 export default defineConfig({
 	plugins: [
 		schema({
-			output_path: 'src/lib',
-			interval_ms: 60_000 // regenerate every minute
-		})
-	]
+			output_path: "src/lib",
+			interval_ms: 60_000, // regenerate every minute
+		}),
+	],
 })
 ```
 
@@ -1408,19 +1446,19 @@ differently, needs an entry, in an interface your vite config exports:
 
 ```typescript
 // vite.config.ts
-import { schema } from 'storyloco/vite'
+import { schema } from "storyloco/vite"
 
 export interface StoryblokCustomPlugins {
-	'my-colour-picker': { hex: string }
+	"my-colour-picker": { hex: string }
 }
 
 export default defineConfig({
 	plugins: [
 		schema({
-			output_path: 'src/lib',
-			interval_ms: 60000
-		})
-	]
+			output_path: "src/lib",
+			interval_ms: 60000,
+		}),
+	],
 })
 ```
 
@@ -1442,17 +1480,17 @@ Create `src/schema.ts` and the existing `schema()` Vite plugin automatically use
 
 ```typescript
 // src/schema.ts
-import { schema, block, field } from 'storyloco/schema'
+import { schema, block, field } from "storyloco/schema"
 
 const hero = block({
-	name: 'hero',
-	fields: [field('headline', { type: 'text', required: true })]
+	name: "hero",
+	fields: [field("headline", { type: "text", required: true })],
 })
 
 const page = block({
-	name: 'page',
+	name: "page",
 	is_root: true,
-	fields: [field('body', { type: 'bloks', allow: [hero] })]
+	fields: [field("body", { type: "bloks", allow: [hero] })],
 })
 
 export default schema({ blocks: { page, hero } })
@@ -1492,17 +1530,17 @@ to that field.
 ```svelte
 <!-- src/lib/bloks/hero.svelte -->
 <script module lang="ts">
-	import { block, text, asset, bloks, type Props } from 'storyloco/schema'
+	import { block, text, asset, bloks, type Props } from "storyloco/schema"
 
-	export const schema = block('hero', {
+	export const schema = block("hero", {
 		title: text({ required: true }),
-		image: asset({ filetypes: ['images'] }),
-		items: bloks(['teaser', 'card'], { minimum: 1, maximum: 6 })
+		image: asset({ filetypes: ["images"] }),
+		items: bloks(["teaser", "card"], { minimum: 1, maximum: 6 }),
 	})
 </script>
 
 <script lang="ts">
-	let { blok }: Props<'hero'> = $props()
+	let { blok }: Props<"hero"> = $props()
 </script>
 
 <h1>{blok.title}</h1>
@@ -1512,15 +1550,15 @@ Then glob the blocks from the entry:
 
 ```typescript
 // src/schema.ts
-import { schema, block, bloks, type Block } from 'storyloco/schema'
+import { schema, block, bloks, type Block } from "storyloco/schema"
 
-const page = block('page', { body: bloks('hero') }, { is_root: true })
+const page = block("page", { body: bloks("hero") }, { is_root: true })
 
 export default schema({
 	blocks: {
 		page,
-		...import.meta.glob<Block>('./lib/bloks/*.svelte', { eager: true, import: 'schema' })
-	}
+		...import.meta.glob<Block>("./lib/bloks/*.svelte", { eager: true, import: "schema" }),
+	},
 })
 ```
 
@@ -1615,7 +1653,7 @@ When two sites keep their components in one space, each schema owns its own fold
 
 ```typescript
 // src/schema.ts
-const brochure = folder({ name: 'Brochure' })
+const brochure = folder({ name: "Brochure" })
 
 /** The Brochure folder is this site's; the rest of the space is the other site's */
 export const scope = brochure
@@ -1645,15 +1683,15 @@ Generate and handle redirects from Storyblok datasource entries:
 
 ```typescript
 // vite.config.ts
-import { redirects } from 'storyloco/vite'
+import { redirects } from "storyloco/vite"
 
 export default defineConfig({
 	plugins: [
 		redirects({
-			datasource: 'redirects',
-			public_storyblok_access_token: 'your-token'
-		})
-	]
+			datasource: "redirects",
+			public_storyblok_access_token: "your-token",
+		}),
+	],
 })
 ```
 
@@ -1666,7 +1704,7 @@ export default defineConfig({
 
 ```typescript
 // src/hooks.server.ts
-import { handle_redirects } from 'storyloco/vite'
+import { handle_redirects } from "storyloco/vite"
 
 export const handle = handle_redirects
 ```
@@ -1685,11 +1723,11 @@ Each refresh is a request to Storyblok per hundred redirects, on every server th
 
 ```typescript
 // src/hooks.server.ts
-export const handle = sequence(storyloco({ redirects: { refresh_every: '2hr' } }), my_hook)
+export const handle = sequence(storyloco({ redirects: { refresh_every: "2hr" } }), my_hook)
 
 // or, with the hooks used separately
-import { redirects_with } from 'storyloco/hooks'
-export const handle = sequence(redirects_with({ refresh_every: '1 day' }), editor, version, cache)
+import { redirects_with } from "storyloco/hooks"
+export const handle = sequence(redirects_with({ refresh_every: "1 day" }), editor, version, cache)
 ```
 
 `refresh_every` is typed, so an editor completes it and a typo doesn't compile: a count and a unit (`'30s'`, `'15 min'`, `'2hr'`, `'1 day'`, `'2 weeks'`), `'hourly'`, `'daily'` or `'weekly'`, or milliseconds as a number.
@@ -1766,7 +1804,7 @@ storyloco/
 
 4. **Re-export in `src/index.ts`**:
    ```typescript
-   export type { YourType } from '../packages/your-plugin/types'
+   export type { YourType } from "../packages/your-plugin/types"
    ```
 
 ## 🎨 Shared Components
@@ -1796,29 +1834,29 @@ Each plugin follows the Storyblok field plugin pattern:
 
 ```svelte
 <script lang="ts">
-  import { createFieldPlugin, type FieldPluginResponse } from '@storyblok/field-plugin'
+	import { createFieldPlugin, type FieldPluginResponse } from "@storyblok/field-plugin"
 
-  interface YourData {
-    // your data structure
-  }
+	interface YourData {
+		// your data structure
+	}
 
-  type Plugin = FieldPluginResponse<YourData | null>
+	type Plugin = FieldPluginResponse<YourData | null>
 
-  let plugin: Plugin | null = $state(null)
-  let content: YourData = $state(initial_value)
+	let plugin: Plugin | null = $state(null)
+	let content: YourData = $state(initial_value)
 
-  onMount(() => {
-    createFieldPlugin({
-      enablePortalModal: true,
-      validateContent: (c) => {
-        // validation logic
-        return { content: validated_content }
-      },
-      onUpdateState: (state) => {
-        plugin = state as Plugin
-      },
-    })
-  })
+	onMount(() => {
+		createFieldPlugin({
+			enablePortalModal: true,
+			validateContent: (c) => {
+				// validation logic
+				return { content: validated_content }
+			},
+			onUpdateState: (state) => {
+				plugin = state as Plugin
+			},
+		})
+	})
 </script>
 ```
 

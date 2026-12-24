@@ -263,7 +263,8 @@ export function told(into: Reads, header: string | null) {
  */
 export function tagged(
 	read: Reads | undefined,
-	whole: boolean
+	whole: boolean,
+	most = MOST
 ): { tags: Array<string>; why?: string } {
 	const any = (why: string) => ({ tags: [ANY], why })
 	if (!read) return any("reads weren't noted")
@@ -298,8 +299,23 @@ export function tagged(
 				links && /^[vd]/.test(tag)
 		if (covered) read.tags.delete(tag)
 	}
-	if (read.tags.size > MOST) return any("too many stories")
+	if (read.tags.size > most) return any("too many stories")
 	return { tags: [...read.tags] }
+}
+
+/**
+ * The tags one read's answer is reached by, for keeping the answer itself where a page isn't
+ * what's kept: `answer` as the SDK gives it, with what Storyblok sent under `data`, or `failed`
+ * as it rejects. However many there are: nothing here sends them in a header.
+ */
+export function tags_of(path: string, params: Params, answer: unknown, failed?: unknown) {
+	const into = reads()
+	try {
+		note(into, path.replace(/^\/+/, ""), params, answer, failed)
+	} catch {
+		return [ANY]
+	}
+	return tagged(into, true, Infinity).tags
 }
 
 /**

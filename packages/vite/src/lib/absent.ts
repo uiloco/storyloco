@@ -31,7 +31,48 @@ const language = (code: string) => code.toLowerCase().replace(/-/g, "_")
 
 const bare = (slug: string) => slug.replace(/^\/+|\/+$/g, "").toLowerCase()
 
-type Known = { slugs: Set<string>; languages: Set<string> }
+export type Known = { slugs: Set<string>; languages: Set<string> }
+
+/** The space's languages, from what `cdn/spaces/me` answers */
+export function languages_of(answer: unknown) {
+	const codes = (answer as { space?: { language_codes?: unknown } } | undefined)?.space
+		?.language_codes
+	return new Set((Array.isArray(codes) ? codes : []).map((code) => language(String(code))))
+}
+
+/** Adds the slugs with a story from one page of `cdn/links`; false when it isn't one */
+export function slugs_from(answer: unknown, slugs: Set<string>) {
+	const links = (answer as { links?: unknown } | undefined)?.links
+	if (!links || typeof links !== "object") return false
+	for (const link of Object.values(links) as Array<Record<string, unknown>>) {
+		// a folder is no story, though its start page, whose slug ends in a slash, is
+		if (link?.is_folder || typeof link?.slug !== "string") continue
+		slugs.add(bare(link.slug))
+	}
+	return true
+}
+
+/**
+ * The slug a read asks for, when it's one story by its slug as published: what a link tree can
+ * answer for. Nothing for a read by id or uuid, in a language, of a draft or of a release.
+ */
+export function asked(path: string, params: unknown) {
+	const slug = /^\/*cdn\/stories\/([^?#]+)$/.exec(path)?.[1]
+	if (!slug || /^\d+$/.test(slug)) return
+	const given = (params ?? {}) as Record<string, unknown>
+	if ((given.version ?? "published") !== "published") return
+	// asked for another way, or of another place: not what the tree answers
+	for (const key of ["find_by", "language", "fallback_lang", "from_release"])
+		if (given[key] !== undefined && given[key] !== "") return
+	return bare(slug) || undefined
+}
+
+/** Whether a slug surely has no published story, by what's known of the space */
+export function nowhere(known: Known, wanted: string) {
+	if (known.slugs.has(wanted)) return false
+	// under a language of the space, a story is found by its slug without it
+	return !known.languages.has(language(wanted.split("/")[0]!))
+}
 
 /** The slugs with a published story at a cache version, and the space's languages */
 async function read(token: string, cv: number, ask: typeof fetch): Promise<Known | undefined> {
@@ -45,24 +86,14 @@ async function read(token: string, cv: number, ask: typeof fetch): Promise<Known
 	first.catch(() => {})
 	const space = await at("spaces/me")
 	if (!space.ok) return
-	const codes = ((await space.json()) as { space?: { language_codes?: unknown } }).space
-		?.language_codes
-	const languages = new Set(
-		(Array.isArray(codes) ? codes : []).map((code) => language(String(code)))
-	)
+	const languages = languages_of(await space.json())
 	const slugs = new Set<string>()
 	for (let page = 1; page <= PAGES; page++) {
 		const answer = await (page === 1
 			? first
 			: at("links", { version: "published", per_page: "1000", page: String(page) }))
 		if (!answer.ok) return
-		const links = ((await answer.json()) as { links?: Record<string, unknown> }).links
-		if (!links || typeof links !== "object") return
-		for (const link of Object.values(links) as Array<Record<string, unknown>>) {
-			// a folder is no story, though its start page, whose slug ends in a slash, is
-			if (link?.is_folder || typeof link?.slug !== "string") continue
-			slugs.add(bare(link.slug))
-		}
+		if (!slugs_from(await answer.json(), slugs)) return
 		const total = Number(answer.headers.get("total"))
 		if (!(total >= 0)) return
 		if (total <= page * 1000) return { slugs, languages }
@@ -80,13 +111,9 @@ export function absent(token: () => string | undefined, ask: typeof fetch = fetc
 
 	return function missing(path: string, params: unknown, cv: number | undefined): boolean {
 		if (!cv) return false
-		const slug = /^\/*cdn\/stories\/([^?#]+)$/.exec(path)?.[1]
-		if (!slug || /^\d+$/.test(slug)) return false
-		const given = (params ?? {}) as Record<string, unknown>
-		if ((given.version ?? "published") !== "published") return false
-		// asked for another way, or of another place: not what the tree answers
-		for (const key of ["find_by", "language", "fallback_lang", "from_release", "token"])
-			if (given[key] !== undefined && given[key] !== "") return false
+		const wanted = asked(path, params)
+		const other = (params as { token?: unknown } | undefined)?.token
+		if (!wanted || (other !== undefined && other !== "")) return false
 
 		// one that couldn't be read is tried again, but not on every read
 		const stale = have?.cv === cv && !have.known && Date.now() - have.at > AGAIN
@@ -101,31 +128,24 @@ export function absent(token: () => string | undefined, ask: typeof fetch = fetc
 						if (reading === cv) reading = undefined
 					})
 				// it outlasts the request that started it, where a host would stop it there
-				for (const defer of [
-					(
-						globalThis as unknown as Record<
-							symbol,
-							{ get?: () => { waitUntil?: (work: Promise<unknown>) => void } | undefined }
-						>
-					)[Symbol.for("@vercel/request-context")]?.get?.()?.waitUntil,
-					(globalThis as unknown as Record<symbol, ((work: Promise<unknown>) => void) | undefined>)[
-						Symbol.for("storyloco/defer")
-					],
-				])
-					try {
-						defer?.(work)
-					} catch {
-						// a host that won't take it leaves it to finish by itself
-					}
+				try {
+					const hosts = globalThis as unknown as Record<symbol, unknown>
+					const vercel = (
+						hosts[Symbol.for("@vercel/request-context")] as
+							| { get?: () => { waitUntil?: (work: Promise<unknown>) => void } | undefined }
+							| undefined
+					)?.get?.()
+					// called on what it belongs to, which it's nothing without
+					vercel?.waitUntil?.(work)
+					;(
+						hosts[Symbol.for("storyloco/defer")] as ((work: Promise<unknown>) => void) | undefined
+					)?.(work)
+				} catch {
+					// a host that won't take it leaves it to finish by itself
+				}
 			}
 			if (have?.cv !== cv) return false
 		}
-		const known = have.known
-		if (!known) return false
-		const wanted = bare(slug)
-		if (!wanted || known.slugs.has(wanted)) return false
-		// under a language of the space, a story is found by its slug without it
-		if (known.languages.has(language(wanted.split("/")[0]!))) return false
-		return true
+		return have.known ? nowhere(have.known, wanted) : false
 	}
 }

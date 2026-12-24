@@ -1,0 +1,11 @@
+{
+	"name": "reads",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"dev": "bunx wrangler@4.142.0 dev",
+		"deploy": "bunx wrangler@4.142.0 deploy",
+		"schema": "bunx wrangler@4.142.0 d1 execute storyloco-reads --remote --file schema.sql",
+		"test": "bun test"
+	}
+}
