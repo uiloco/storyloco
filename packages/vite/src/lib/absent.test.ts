@@ -40,7 +40,7 @@ describe("absent", () => {
 		expect(missing("cdn/stories/nothing-here", {}, 100)).toBe(false)
 		expect(missing("cdn/stories/wp-login.php", {}, 100)).toBe(false)
 		await tick()
-		expect(api.asked).toEqual(["spaces/me cv=100", "links cv=100"])
+		expect(api.asked).toEqual(["links cv=100", "spaces/me cv=100"])
 
 		expect(missing("cdn/stories/nothing-here", {}, 100)).toBe(true)
 		expect(missing("cdn/stories/wp-login.php", undefined, 100)).toBe(true)
@@ -63,7 +63,7 @@ describe("absent", () => {
 		expect(missing("cdn/stories/nothing", {}, 101)).toBe(false)
 		await tick()
 		expect(missing("cdn/stories/nothing", {}, 101)).toBe(true)
-		expect(api.asked.slice(2)).toEqual(["spaces/me cv=101", "links cv=101"])
+		expect(api.asked.slice(2)).toEqual(["links cv=101", "spaces/me cv=101"])
 	})
 
 	it("leaves to Storyblok whatever the tree doesn't answer", async () => {

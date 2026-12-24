@@ -1,6 +1,6 @@
 import Api, { type ISbConfig, type ISbStoryData } from "storyblok-js-client"
 import type { ComponentType } from "react"
-import { rechecked } from "../recheck.js"
+import { learning, rechecked } from "../recheck.js"
 import { env_token } from "../site.js"
 
 export { env_token }
@@ -181,7 +181,7 @@ export class StoryblokClient {
 	 */
 	async #read<T>(run: (api: Api) => Promise<T>): Promise<T> {
 		const api = this.#client()
-		return this.#rechecked(api, () => run(api))
+		return this.#rechecked(learning(api), () => run(api))
 	}
 	#rechecked = rechecked()
 
