@@ -12,9 +12,9 @@
 		{
 			"binding": "DB",
 			"database_name": "storyloco-reads",
-			"database_id": "d8c5c481-52da-44ee-9e04-f3cccebb14b5",
-		},
+			"database_id": "d8c5c481-52da-44ee-9e04-f3cccebb14b5"
+		}
 	],
 	"vars": { "SPACES": "295543155908744" },
-	"observability": { "enabled": true },
+	"observability": { "enabled": true }
 }
