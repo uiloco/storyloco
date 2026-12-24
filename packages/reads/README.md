@@ -23,3 +23,10 @@ bun run deploy
 `SPACES` in `wrangler.jsonc` names the spaces served, comma-separated; a token of any other is
 refused. A site then reads through it and passes its webhook on: see "A publish that costs only
 what it changed" in the README at the root.
+
+## Seeing that it works
+
+`GET /stats?key=<PURGE_KEY>` says, for each space, what's kept and how reads were answered over
+the last hour, day and week, and hour by hour for two days; `&json` for the same as JSON. Hits
+should dwarf misses, and misses follow a publish. Any `stale` or `refused` means Storyblok is
+refusing the space.

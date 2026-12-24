@@ -279,6 +279,121 @@ async function known(env: Env, from: Read, ask: typeof fetch): Promise<Known | u
 	}
 }
 
+/** How long the hourly counts are kept, in milliseconds */
+const COUNTED_FOR = 35 * 24 * 60 * 60 * 1000
+
+const HOUR = 60 * 60 * 1000
+
+/** One more of something that happened for a space this hour. Never throws: it's only a count */
+async function counted(env: Env, space: string, what: string) {
+	try {
+		await env.DB.prepare(
+			'INSERT INTO counts (space, hour, what, n) VALUES (?, ?, ?, 1) ON CONFLICT (space, hour, what) DO UPDATE SET n = n + 1'
+		)
+			.bind(space, Math.floor(Date.now() / HOUR), what)
+			.run()
+	} catch (e) {
+		console.error('storyloco-reads: not counted', e)
+	}
+}
+
+type Tally = Record<string, number>
+
+/**
+ * What's happened, an hour at a time: how each read was answered, the webhooks taken and the
+ * publishes found by the hourly look, for each space, and what's kept of it now.
+ */
+async function stats(request: Request, env: Env) {
+	const url = new URL(request.url)
+	if (!env.PURGE_KEY || !same(url.searchParams.get('key') ?? '', env.PURGE_KEY))
+		return new Response('Forbidden', { status: 403 })
+	const now = Math.floor(Date.now() / HOUR)
+	const [{ results: rows }, { results: held }] = await Promise.all([
+		env.DB.prepare('SELECT space, hour, what, n FROM counts WHERE hour > ? ORDER BY hour DESC')
+			.bind(now - 24 * 7)
+			.all<{ space: string; hour: number; what: string; n: number }>(),
+		env.DB.prepare(
+			'SELECT s.id AS space, s.cv AS cv, (SELECT count(*) FROM entries e WHERE e.space = s.id) AS kept, (SELECT count(*) FROM entries e WHERE e.space = s.id AND e.stale = 1) AS stale, (SELECT max(stored) FROM entries e WHERE e.space = s.id) AS last FROM spaces s'
+		).all<{ space: string; cv: string | null; kept: number; stale: number; last: number | null }>()
+	])
+	const spaces: Record<
+		string,
+		{
+			version: string | null
+			kept: number
+			stale: number
+			last_asked_storyblok: string | null
+			last_hour: Tally
+			last_day: Tally
+			last_week: Tally
+			hours: Array<{ hour: string; counts: Tally }>
+		}
+	> = {}
+	for (const each of held)
+		spaces[each.space] = {
+			version: each.cv,
+			kept: each.kept,
+			stale: each.stale,
+			last_asked_storyblok: each.last ? new Date(each.last).toISOString() : null,
+			last_hour: {},
+			last_day: {},
+			last_week: {},
+			hours: []
+		}
+	for (const { space, hour, what, n } of rows) {
+		const of = spaces[space]
+		if (!of) continue
+		const add = (into: Tally) => (into[what] = (into[what] ?? 0) + n)
+		add(of.last_week)
+		if (hour > now - 24) add(of.last_day)
+		if (hour === now) add(of.last_hour)
+		if (hour > now - 48) {
+			const at = new Date(hour * HOUR).toISOString().slice(0, 13) + ':00Z'
+			let row = of.hours.find(each => each.hour === at)
+			if (!row) of.hours.push((row = { hour: at, counts: {} }))
+			row.counts[what] = n
+		}
+	}
+	if (url.searchParams.has('json')) return Response.json({ spaces }, { headers: { 'cache-control': 'no-store' } })
+
+	const said = (tally: Tally) =>
+		Object.entries(tally)
+			.sort(([, a], [, b]) => b - a)
+			.map(([what, n]) => `${what} ${n}`)
+			.join(', ') || 'nothing'
+	const share = (tally: Tally) => {
+		const free = (tally.hit ?? 0) + (tally.absent ?? 0) + (tally.stale ?? 0)
+		const all = free + (tally.miss ?? 0) + (tally.refused ?? 0)
+		return all ? `${Math.round((free / all) * 1000) / 10}% of ${all} reads cost Storyblok nothing` : 'no reads'
+	}
+	const lines = [
+		'storyloco-reads',
+		'',
+		'hit: answered from what is kept    miss: asked of Storyblok, and kept',
+		'absent: no story there, by the link tree    pass: a draft or release, sent on',
+		'stale: Storyblok refused, the last answer served    refused: it refused and nothing was kept',
+		'purge some / purge all: a webhook taken    moved: a publish found with no webhook'
+	]
+	for (const [id, of] of Object.entries(spaces)) {
+		const worry = (of.last_day.stale ?? 0) + (of.last_day.refused ?? 0)
+		lines.push(
+			'',
+			`space ${id}`,
+			`  kept ${of.kept} answers, ${of.stale} stale; last asked Storyblok ${of.last_asked_storyblok ?? 'never'}`,
+			`  last hour: ${said(of.last_hour)}`,
+			`  last day:  ${said(of.last_day)}`,
+			`             ${share(of.last_day)}`,
+			`  last week: ${said(of.last_week)}`,
+			...(worry ? [`  !! Storyblok refused ${worry} reads in the last day`] : []),
+			'  by the hour (UTC):',
+			...of.hours.map(({ hour, counts }) => `    ${hour}  ${said(counts)}`)
+		)
+	}
+	return new Response(lines.join('\n') + '\n', {
+		headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' }
+	})
+}
+
 /** A webhook of Storyblok's: what it says changed goes stale */
 async function purged(request: Request, env: Env) {
 	const key = new URL(request.url).searchParams.get('key') ?? ''
@@ -306,6 +421,7 @@ async function purged(request: Request, env: Env) {
 			? published(id, uuid, full_slug)
 			: undefined
 	await staled(env, space, some)
+	await counted(env, space, some ? 'purge some' : 'purge all')
 	return Response.json({ stale: some ? 'some' : 'all' })
 }
 
@@ -326,7 +442,10 @@ async function reconciled(env: Env, ask: typeof fetch) {
 			const to = answer.headers.get('location')
 			const cv = to ? new URL(to, origin(env)).searchParams.get('cv') : null
 			if (!cv || cv === space.cv) continue
-			if (space.cv) await staled(env, space.id)
+			if (space.cv) {
+				await staled(env, space.id)
+				await counted(env, space.id, 'moved')
+			}
 			await env.DB.prepare('UPDATE spaces SET cv = ? WHERE id = ? AND epoch = ?')
 				.bind(cv, space.id, space.epoch + (space.cv ? 1 : 0))
 				.run()
@@ -338,15 +457,29 @@ async function reconciled(env: Env, ask: typeof fetch) {
 		env.DB.prepare(
 			'DELETE FROM tags WHERE key IN (SELECT key FROM entries WHERE status = 404 AND stored < ?)'
 		).bind(Date.now() - MISSING_FOR),
-		env.DB.prepare('DELETE FROM entries WHERE status = 404 AND stored < ?').bind(Date.now() - MISSING_FOR)
+		env.DB.prepare('DELETE FROM entries WHERE status = 404 AND stored < ?').bind(Date.now() - MISSING_FOR),
+		env.DB.prepare('DELETE FROM counts WHERE hour < ?').bind(Math.floor((Date.now() - COUNTED_FOR) / HOUR))
 	])
 }
 
 /** The Worker, asking Storyblok with `ask` */
 export function serving(ask: typeof fetch = (input, init) => fetch(input, init)) {
 	return {
-		async fetch(request: Request, env: Env): Promise<Response> {
+		async fetch(
+			request: Request,
+			env: Env,
+			context?: { waitUntil?: (work: Promise<unknown>) => void }
+		): Promise<Response> {
 			const url = new URL(request.url)
+			/** Counts how a read was answered, without keeping its answer waiting where a host allows */
+			const noted = async (space: string | undefined, answer: Response) => {
+				const what = answer.headers.get(SAID)
+				if (space === undefined || !what) return answer
+				const work = counted(env, space, what)
+				if (context?.waitUntil) context.waitUntil(work)
+				else await work
+				return answer
+			}
 			if (request.method === 'OPTIONS')
 				return new Response(null, {
 					status: 204,
@@ -361,14 +494,16 @@ export function serving(ask: typeof fetch = (input, init) => fetch(input, init))
 				return request.method === 'POST'
 					? purged(request, env)
 					: new Response('Method Not Allowed', { status: 405 })
+			if (url.pathname === '/stats' && request.method === 'GET') return stats(request, env)
 
 			const token = url.searchParams.get('token')
 			// only reads of Storyblok's Content Delivery API, by a token, are anything to this
 			if (request.method !== 'GET' || !/^\/v\d+\/cdn\//.test(url.pathname) || !token)
 				return new Response('Not Found', { status: 404 })
 
+			let space: string | undefined
 			try {
-				const space = await space_of(env, token, ask)
+				space = await space_of(env, token, ask)
 				if (space !== undefined && !serves(env, space))
 					return new Response("This space isn't served here", { status: 403 })
 				// a draft, a release, or a token Storyblok doesn't know: not kept, and its to answer
@@ -376,7 +511,7 @@ export function serving(ask: typeof fetch = (input, init) => fetch(input, init))
 					space !== undefined &&
 					(url.searchParams.get('version') ?? 'published') === 'published' &&
 					!url.searchParams.get('from_release')
-				if (!kept) return await passed(request, env, ask)
+				if (!kept || space === undefined) return await noted(space, await passed(request, env, ask))
 
 				const asking: Read = { space, token, path: url.pathname, params: url.searchParams }
 				const about = url.pathname.replace(/^\/v\d+\//, '')
@@ -385,17 +520,20 @@ export function serving(ask: typeof fetch = (input, init) => fetch(input, init))
 					// a slug with no published story is answered here, as Storyblok would
 					const tree = await known(env, asking, ask).catch(() => undefined)
 					if (tree && nowhere(tree, wanted))
-						return answered(
-							{
-								status: 404,
-								headers: JSON.stringify({ 'content-type': 'application/json; charset=utf-8' }),
-								body: NOT_FOUND
-							},
-							'absent'
+						return noted(
+							space,
+							answered(
+								{
+									status: 404,
+									headers: JSON.stringify({ 'content-type': 'application/json; charset=utf-8' }),
+									body: NOT_FOUND
+								},
+								'absent'
+							)
 						)
 				}
 				const { entry, how } = await read(env, asking, ask)
-				return answered(entry, how)
+				return noted(space, answered(entry, how))
 			} catch (e) {
 				// whatever went wrong here, Storyblok can still be asked
 				console.error('storyloco-reads', e)

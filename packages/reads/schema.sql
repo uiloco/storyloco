@@ -30,3 +30,12 @@ CREATE TABLE IF NOT EXISTS tags (
 	PRIMARY KEY (space, tag, key)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS tags_key ON tags (key);
+
+-- What happened for a space each hour: how reads were answered, webhooks taken, publishes found
+CREATE TABLE IF NOT EXISTS counts (
+	space TEXT NOT NULL,
+	hour INTEGER NOT NULL,
+	what TEXT NOT NULL,
+	n INTEGER NOT NULL,
+	PRIMARY KEY (space, hour, what)
+) WITHOUT ROWID;

@@ -280,3 +280,41 @@ test('an answer read while something went stale is kept as stale', async () => {
 	real.content = { title: 'After' }
 	expect((await get('stories/about')).body.story.content.title).toBe('After')
 })
+
+test('what happened is counted by the hour, and shown to whoever has the key', async () => {
+	const { get, publish, state, handlers, env } = worker()
+	await get('stories/about')
+	await get('stories/about')
+	await get('stories/wp-login.php')
+	await get('stories/about?version=draft')
+	await publish(2, 'About us')
+	state.refusing = 403
+	await get('stories/about')
+	await get('stories?starts_with=zz/')
+	state.refusing = undefined
+
+	const stats = (query: string) => handlers.fetch(new Request(`https://reads.test/stats?${query}`), env)
+	expect((await stats('key=wrong')).status).toBe(403)
+	const { spaces } = (await (await stats(`key=${KEY}&json`)).json()) as any
+	expect(spaces[SPACE].last_day).toEqual({
+		miss: 1,
+		hit: 1,
+		absent: 1,
+		pass: 1,
+		'purge some': 1,
+		stale: 1,
+		refused: 1
+	})
+	expect(spaces[SPACE].last_hour).toEqual(spaces[SPACE].last_week)
+	expect(spaces[SPACE].hours.length).toBe(1)
+
+	const text = await (await stats(`key=${KEY}`)).text()
+	expect(text).toContain(`space ${SPACE}`)
+	expect(text).toContain('60% of 5 reads cost Storyblok nothing')
+	expect(text).toContain('!! Storyblok refused 2 reads in the last day')
+
+	// a token of a space not served here is counted nowhere
+	await get('stories/about', 'other')
+	const after = (await (await stats(`key=${KEY}&json`)).json()) as any
+	expect(Object.keys(after.spaces)).toEqual([String(SPACE)])
+})
