@@ -936,6 +936,21 @@ Getting the most from it:
   Vercel and Cloudflare Workers (`nodejs_compat`) have. Without it every page is purged by any
   publish.
 
+**A publish that costs only what it changed.** Storyblok's own CDN keeps answers by the space's
+cache version, which every publish changes, so after one every read the site makes is counted
+once more, whatever was published. `packages/reads` is a Cloudflare Worker that stands in front
+of the Content Delivery API and keeps each published answer as Storyblok sent it, tagged with the
+stories it's made of. A publish makes stale only the answers that story reaches. A stale answer
+is kept until a new one replaces it, so when Storyblok refuses, as it does for a space past its
+allowance, the site goes on being served what it last had. Drafts, releases and the editor go
+straight to Storyblok.
+
+A site reads through it with `new StoryblokClient({ api: { endpoint: "https://<worker>/v2" } })`,
+and sets `STORYLOCO_READS_PURGE` to `https://<worker>/purge?key=<its PURGE_KEY>`: the webhook
+above is then passed on to the Worker before any page is purged, so one rendered again is made of
+what's new. The Worker serves only the spaces named in its `SPACES`, and looks at each one's
+version hourly for a publish it wasn't told of.
+
 **One webhook for the space.** Storyblok plans count webhooks, so this one can stand in for moxy's
 too. Add `&moxy=<key>` to its address, the key from the address of the webhook the Redirects tool
 made (`UI Loco Redirects`), and point that webhook here rather than adding another. A story's

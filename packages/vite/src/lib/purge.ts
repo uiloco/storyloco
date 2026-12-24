@@ -58,6 +58,13 @@ export type PurgeOptions = {
 	/** The tags to invalidate; the one the `cache` hook sets by default */
 	tags?: Array<string>
 	/**
+	 * The purge address of a read cache the site reads Storyblok through (`packages/reads`), with
+	 * its key: `https://<worker>/purge?key=<key>`. Each webhook is passed on to it before
+	 * anything is purged, so a page rendered again reads what's new. `STORYLOCO_READS_PURGE` by
+	 * default
+	 */
+	reads?: string
+	/**
 	 * Set by the `cache` hook when it tags each response with the stories it read (`stories`):
 	 * a publish then purges the tags that story reaches, under the first of `tags`, and leaves
 	 * the rest. Everything else Storyblok reports still purges the lot
@@ -393,6 +400,28 @@ export function reached(event: Webhook, tag: string, links = true) {
 	return published(id, uuid, full_slug, links).map((part) => `${tag}-${part}`)
 }
 
+/** How long a read cache is given to take a webhook before the purge goes on without it */
+const READS_WITHIN = 5_000
+
+/**
+ * Tells a read cache the site reads through what changed, before the pages made of it are
+ * purged: one rendered again must not be made of what the cache kept from before. Never throws;
+ * a cache that didn't hear finds out from Storyblok's version within the hour.
+ */
+async function reads_told(to: string, body: string) {
+	try {
+		const told = await fetch(to, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body,
+			signal: AbortSignal.timeout(READS_WITHIN),
+		})
+		if (!told.ok) console.error(`storyloco: the read cache didn't take the webhook: ${told.status}`)
+	} catch (e) {
+		console.error("storyloco: the read cache wasn't told of the webhook", e)
+	}
+}
+
 /**
  * What moxy's own webhooks would have heard, so a space needs only the one: a publish, for the
  * Redirects tool to remember where the story lives, and an upload, to turn a sideways photo.
@@ -446,6 +475,7 @@ export const purge_with = (setting: (name: string) => Promise<string | undefined
 				secret,
 				actions = CHANGES,
 				stories,
+				reads = env("STORYLOCO_READS_PURGE"),
 				remember: _remember,
 				token: _token,
 				...how
@@ -478,6 +508,7 @@ export const purge_with = (setting: (name: string) => Promise<string | undefined
 			if (typeof action !== "string" || !actions.includes(action))
 				return reply({ purged: false, action: action ?? null })
 
+			if (reads) await reads_told(reads, body)
 			const work = purged_for(event, how, stories)
 			if (deferred) {
 				// already handed to `defer`; a host with no way to purge is said so now

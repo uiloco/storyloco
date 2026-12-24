@@ -1,0 +1,20 @@
+// Secrets (set once):
+//   PURGE_KEY  what Storyblok's webhook sends as ?key=, so only it can make answers stale
+// Vars:
+//   SPACES     the ids of the spaces this serves, comma-separated; any other is refused
+{
+	"name": "storyloco-reads",
+	"account_id": "1c48305ea711d2a0bb743bc8562e10ef",
+	"main": "worker.ts",
+	"compatibility_date": "2026-09-01",
+	"triggers": { "crons": ["17 * * * *"] },
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "storyloco-reads",
+			"database_id": "d8c5c481-52da-44ee-9e04-f3cccebb14b5"
+		}
+	],
+	"vars": { "SPACES": "295543155908744,255777" },
+	"observability": { "enabled": true }
+}
