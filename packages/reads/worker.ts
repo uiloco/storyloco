@@ -36,6 +36,8 @@ export type Env = {
 	DB: Database
 	/** What the webhook sends as `?key=` */
 	PURGE_KEY?: string
+	/** What `/stats` is asked with: a key that only reads, so its address can be shared */
+	STATS_KEY?: string
 	/** The ids of the spaces served, comma-separated */
 	SPACES?: string
 	/** Where Storyblok is, for a test */
@@ -124,13 +126,20 @@ async function space_of(env: Env, token: string, ask: typeof fetch) {
 	if (!serves(env, space)) return space
 	await env.DB.batch([
 		env.DB.prepare('INSERT OR IGNORE INTO tokens (token, space) VALUES (?, ?)').bind(token, space),
-		env.DB.prepare('INSERT OR IGNORE INTO spaces (id, token, name) VALUES (?, ?, ?)').bind(
-			space,
-			token,
-			typeof said?.name === 'string' ? said.name : null
-		)
+		env.DB.prepare('INSERT OR IGNORE INTO spaces (id, token) VALUES (?, ?)').bind(space, token)
 	])
+	await named(env, space, said?.name)
 	return space
+}
+
+/** What Storyblok calls a space, kept for the stats page. Never throws: it's only a name */
+async function named(env: Env, space: string, name: unknown) {
+	if (typeof name !== 'string' || !name) return
+	try {
+		await env.DB.prepare('INSERT OR REPLACE INTO names (space, name) VALUES (?, ?)').bind(space, name).run()
+	} catch (e) {
+		console.error('storyloco-reads: not named', e)
+	}
 }
 
 /** Makes stale every answer of a space the tags reach, or all of them, and counts that it did */
@@ -227,6 +236,9 @@ async function read(
 	}
 	const about = asking.path.replace(/^\/v\d+\//, '')
 	const given = Object.fromEntries(asking.params)
+	// a space known from before names were kept is named the next time it's asked what it is
+	if (about === 'cdn/spaces/me' && answer.status === 200)
+		await named(env, asking.space, (data as { space?: { name?: unknown } } | null)?.space?.name)
 	const tags =
 		answer.status === 404 ? tags_of(about, given, undefined, { status: 404 }) : tags_of(about, given, { data })
 
@@ -239,6 +251,7 @@ async function read(
 		if (space.cv) {
 			// a newer one than was kept, and no webhook said so: everything kept may be older
 			await staled(env, asking.space)
+			await counted(env, asking.space, 'moved')
 			epoch++
 		}
 		// only while nothing's gone stale meanwhile, when the one seen may already be an old one
@@ -290,13 +303,16 @@ const COUNTED_FOR = 35 * 24 * 60 * 60 * 1000
 
 const HOUR = 60 * 60 * 1000
 
-/** One more of something that happened for a space this hour. Never throws: it's only a count */
-async function counted(env: Env, space: string, what: string) {
+/** How long counts are gathered before they're written, in milliseconds: a page's reads come together */
+const GATHERED_FOR = 10_000
+
+/** More of something that happened for a space in an hour. Never throws: it's only a count */
+async function counted(env: Env, space: string, what: string, n = 1, hour = Math.floor(Date.now() / HOUR)) {
 	try {
 		await env.DB.prepare(
-			'INSERT INTO counts (space, hour, what, n) VALUES (?, ?, ?, 1) ON CONFLICT (space, hour, what) DO UPDATE SET n = n + 1'
+			'INSERT INTO counts (space, hour, what, n) VALUES (?, ?, ?, ?) ON CONFLICT (space, hour, what) DO UPDATE SET n = n + excluded.n'
 		)
-			.bind(space, Math.floor(Date.now() / HOUR), what)
+			.bind(space, hour, what, n)
 			.run()
 	} catch (e) {
 		console.error('storyloco-reads: not counted', e)
@@ -309,7 +325,7 @@ async function counted(env: Env, space: string, what: string) {
  */
 async function stats(request: Request, env: Env) {
 	const url = new URL(request.url)
-	if (!env.PURGE_KEY || !same(url.searchParams.get('key') ?? '', env.PURGE_KEY))
+	if (!env.STATS_KEY || !same(url.searchParams.get('key') ?? '', env.STATS_KEY))
 		return new Response('Forbidden', { status: 403 })
 	const now = Math.floor(Date.now() / HOUR)
 	const [{ results: rows }, { results: held }] = await Promise.all([
@@ -317,7 +333,7 @@ async function stats(request: Request, env: Env) {
 			.bind(now - 24 * 7)
 			.all<{ space: string; hour: number; what: string; n: number }>(),
 		env.DB.prepare(
-			'SELECT s.id AS space, s.name AS name, s.cv AS cv, (SELECT count(*) FROM entries e WHERE e.space = s.id) AS kept, (SELECT count(*) FROM entries e WHERE e.space = s.id AND e.stale = 1) AS stale, (SELECT max(stored) FROM entries e WHERE e.space = s.id) AS last FROM spaces s'
+			'SELECT s.id AS space, (SELECT n.name FROM names n WHERE n.space = s.id) AS name, s.cv AS cv, (SELECT count(*) FROM entries e WHERE e.space = s.id) AS kept, (SELECT count(*) FROM entries e WHERE e.space = s.id AND e.stale = 1) AS stale, (SELECT max(stored) FROM entries e WHERE e.space = s.id) AS last FROM spaces s'
 		).all<{
 			space: string
 			name: string | null
@@ -430,7 +446,21 @@ async function reconciled(env: Env, ask: typeof fetch) {
 }
 
 /** The Worker, asking Storyblok with `ask` */
-export function serving(ask: typeof fetch = (input, init) => fetch(input, init)) {
+export function serving(ask: typeof fetch = (input, init) => fetch(input, init), gather = GATHERED_FOR) {
+	// reads counted and not yet written: a write for each read could spend a day's writes on counts,
+	// and leave none for keeping answers or making them stale
+	const waiting = new Map<string, { space: string; what: string; hour: number; n: number }>()
+	let writing = false
+
+	/** Writes what's been gathered, once more has had time to join it */
+	async function gathered(env: Env) {
+		await new Promise(done => setTimeout(done, gather))
+		const all = [...waiting.values()]
+		waiting.clear()
+		writing = false
+		for (const { space, what, hour, n } of all) await counted(env, space, what, n, hour)
+	}
+
 	return {
 		async fetch(
 			request: Request,
@@ -440,11 +470,23 @@ export function serving(ask: typeof fetch = (input, init) => fetch(input, init))
 			const url = new URL(request.url)
 			/** Counts how a read was answered, without keeping its answer waiting where a host allows */
 			const noted = async (space: string | undefined, answer: Response) => {
-				const what = answer.headers.get(SAID)
-				if (space === undefined || !what) return answer
-				const work = counted(env, space, what)
-				if (context?.waitUntil) context.waitUntil(work)
-				else await work
+				const said = answer.headers.get(SAID)
+				if (space === undefined || !said) return answer
+				// a read Storyblok couldn't make sense of is the asker's mistake, not a refusal of the space
+				const what = said === 'refused' && (answer.status === 400 || answer.status === 422) ? 'invalid' : said
+				if (!context?.waitUntil) {
+					await counted(env, space, what)
+					return answer
+				}
+				const hour = Math.floor(Date.now() / HOUR)
+				const key = `${space} ${hour} ${what}`
+				const so_far = waiting.get(key)
+				if (so_far) so_far.n++
+				else waiting.set(key, { space, what, hour, n: 1 })
+				if (!writing) {
+					writing = true
+					context.waitUntil(gathered(env))
+				}
 				return answer
 			}
 			if (request.method === 'OPTIONS')

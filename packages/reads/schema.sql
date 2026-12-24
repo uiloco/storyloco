@@ -7,9 +7,12 @@ CREATE TABLE IF NOT EXISTS spaces (
 	id TEXT PRIMARY KEY,
 	token TEXT NOT NULL,
 	cv TEXT,
-	epoch INTEGER NOT NULL DEFAULT 0,
-	name TEXT
+	epoch INTEGER NOT NULL DEFAULT 0
 );
+
+-- What Storyblok calls a space, for the stats page. A table of its own, so running this file
+-- over a database made before it adds it: a column added to `spaces` above would not be
+CREATE TABLE IF NOT EXISTS names (space TEXT PRIMARY KEY, name TEXT NOT NULL);
 
 -- Storyblok's answer to one read, as it sent it
 CREATE TABLE IF NOT EXISTS entries (

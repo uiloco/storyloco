@@ -17,6 +17,7 @@ space only the reads it changed, and a space past its allowance goes on being se
 bunx wrangler d1 create storyloco-reads   # its id goes in wrangler.jsonc
 bun run schema
 bunx wrangler secret put PURGE_KEY
+bunx wrangler secret put STATS_KEY
 bun run deploy
 ```
 
@@ -26,7 +27,11 @@ what it changed" in the README at the root.
 
 ## Seeing that it works
 
-`GET /stats?key=<PURGE_KEY>` is a page that says, for each space, whether it's working, what
+`GET /stats?key=<STATS_KEY>` is a page that says, for each space, whether it's working, what
 share of the last day's reads were answered without asking Storyblok, and how reads were answered
 hour by hour for two days; `&json` for the figures alone. Saved answers should dwarf fetched ones,
 and fetched ones follow a publish. If Storyblok is refusing the space, the page says so first.
+
+`STATS_KEY` only opens that page, so its address can be shared with the team; keep `PURGE_KEY` to
+the webhook. When updating a Worker that's already running, run `bun run schema` before
+`bun run deploy`: it adds the tables that are new and leaves the rest.

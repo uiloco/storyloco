@@ -52,21 +52,28 @@ function ago(iso: string, now: number) {
 }
 
 /** One line on how the space is doing, with what kind of news it is */
-function verdict(of: Seen): { kind: 'good' | 'critical' | 'quiet'; title: string; text: string } {
+function verdict(of: Seen, now: number): { kind: 'good' | 'critical' | 'quiet'; title: string; text: string } {
 	const day = of.last_day
 	const served_old = day.stale ?? 0
 	const failed = day.refused ?? 0
+	// refusing now only if it did this hour or the one before: a day-old refusal is over
+	const before = new Date((Math.floor(now / HOUR) - 1) * HOUR).toISOString().slice(0, 13) + ':00Z'
+	const lately =
+		sum(of.last_hour, ['stale', 'refused']) +
+		sum(of.hours.find(each => each.hour === before)?.counts ?? {}, ['stale', 'refused'])
 	if (served_old || failed)
 		return {
 			kind: 'critical',
-			title: 'Storyblok is refusing this space',
+			title: lately ? 'Storyblok is refusing this space' : 'Storyblok refused this space earlier',
 			text:
 				`In the last 24 hours Storyblok refused ${many(served_old + failed, 'read')}. ` +
 				(served_old
 					? `${count(served_old)} ${served_old === 1 ? 'was' : 'were'} answered with the last saved copy, so visitors still saw the page as it was. `
 					: '') +
 				(failed ? `${count(failed)} had no saved copy to fall back on and failed. ` : '') +
-				'This usually means the space is over its monthly allowance. New publishes will not show until Storyblok answers again.'
+				(lately
+					? 'This usually means the space is over its monthly allowance. New publishes will not show until Storyblok answers again.'
+					: 'It has not refused anything in the last hour or so.')
 		}
 	const reads = sum(day, ['hit', 'absent', 'miss'])
 	if (!reads)
@@ -188,7 +195,7 @@ function space(id: string, of: Seen, now: number) {
 	const refused = sum(day, ['stale', 'refused'])
 	const reads = saved + fetched + refused
 	const share = reads ? Math.floor((saved / reads) * 1000) / 10 : null
-	const { kind, title, text } = verdict(of)
+	const { kind, title, text } = verdict(of, now)
 	const week = of.last_week
 	const told = (day['purge some'] ?? 0) + (day['purge all'] ?? 0)
 	const found = day.moved ?? 0
@@ -208,7 +215,7 @@ function space(id: string, of: Seen, now: number) {
 			count(told + found),
 			told + found === 1 ? 'change received from Storyblok' : 'changes received from Storyblok',
 			found
-				? `${many(found, 'was', 'were')} only noticed by the hourly check, which means Storyblok's webhook did not reach the cache. Worth a look.`
+				? `${many(found, 'was', 'were')} only noticed by the cache's own check, which means Storyblok's webhook did not reach the cache. Worth a look.`
 				: (day['purge all'] ?? 0)
 					? `${many(day['purge some'] ?? 0, 'publish', 'publishes')} refreshed only the pages affected. ${many(day['purge all'] ?? 0, 'other change')} (a move, an unpublish, a datasource) refreshed everything.`
 					: 'A publish refreshes only the answers that story appears in.'
