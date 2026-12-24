@@ -7,6 +7,7 @@ import { type Env, SAID, serving } from './worker'
 const SPACE = 77
 const TOKEN = 'public-token'
 const KEY = 'purge-key'
+const STATS_KEY = 'stats-key'
 
 /** D1, as far as the Worker uses it */
 function d1() {
@@ -65,7 +66,7 @@ function storyblok() {
 			to.searchParams.set('cv', String(state.cv))
 			return new Response(null, { status: 301, headers: { location: String(to) } })
 		}
-		if (path === 'spaces/me') return at({ space: { id: SPACE, language_codes: [] } })
+		if (path === 'spaces/me') return at({ space: { id: SPACE, name: 'Test space', language_codes: [] } })
 		if (path === 'links')
 			return at(
 				{
@@ -93,7 +94,7 @@ function storyblok() {
 function worker() {
 	const sb = storyblok()
 	const db = d1()
-	const env = { DB: db, PURGE_KEY: KEY, SPACES: String(SPACE) } as unknown as Env
+	const env = { DB: db, PURGE_KEY: KEY, STATS_KEY, SPACES: String(SPACE) } as unknown as Env
 	const handlers = serving(sb.ask)
 	const get = async (path: string, token = TOKEN) => {
 		const answer = await handlers.fetch(
@@ -279,4 +280,102 @@ test('an answer read while something went stale is kept as stale', async () => {
 	void handlers
 	real.content = { title: 'After' }
 	expect((await get('stories/about')).body.story.content.title).toBe('After')
+})
+
+test('what happened is counted by the hour, and shown to whoever has the key', async () => {
+	const { get, publish, purge, state, handlers, env } = worker()
+	await get('stories/about')
+	await get('stories/about')
+	await get('stories/wp-login.php')
+	await get('stories/about?version=draft')
+	await publish(2, 'About us')
+	state.refusing = 403
+	await get('stories/about')
+	await get('stories?starts_with=zz/')
+	state.refusing = undefined
+
+	const stats = (query: string) => handlers.fetch(new Request(`https://reads.test/stats?${query}`), env)
+	expect((await stats('key=wrong')).status).toBe(403)
+	// the webhook's key isn't this page's, nor this page's the webhook's
+	expect((await stats(`key=${KEY}`)).status).toBe(403)
+	expect((await purge({ action: 'moved' }, STATS_KEY)).status).toBe(403)
+	const { spaces } = (await (await stats(`key=${STATS_KEY}&json`)).json()) as any
+	expect(spaces[SPACE].last_day).toEqual({
+		miss: 1,
+		hit: 1,
+		absent: 1,
+		pass: 1,
+		'purge some': 1,
+		stale: 1,
+		refused: 1
+	})
+	expect(spaces[SPACE].last_hour).toEqual(spaces[SPACE].last_week)
+	expect(spaces[SPACE].hours.length).toBe(1)
+
+	const html = await (await stats(`key=${STATS_KEY}`)).text()
+	expect(html).toContain('<h2>Test space</h2>')
+	expect(html).toContain('Storyblok is refusing this space')
+	expect(html).toContain('<p class="big">40%</p>')
+	expect(html).toContain('of 5 reads were answered without asking Storyblok')
+
+	// a token of a space not served here is counted nowhere
+	await get('stories/about', 'other')
+	const after = (await (await stats(`key=${STATS_KEY}&json`)).json()) as any
+	expect(Object.keys(after.spaces)).toEqual([String(SPACE)])
+})
+
+const told = async ({ handlers, env }: Pick<ReturnType<typeof worker>, 'handlers' | 'env'>, query = '&json') => {
+	const answer = await handlers.fetch(new Request(`https://reads.test/stats?key=${STATS_KEY}${query}`), env)
+	return query === '&json' ? ((await answer.json()) as any).spaces[SPACE] : answer.text()
+}
+
+test('a publish no webhook told of is counted, whether a read or the hourly look finds it', async () => {
+	const it = worker()
+	await it.get('stories/about')
+	await it.publish(1, 'Welcome', false)
+	await it.get('stories/news/one')
+	expect((await told(it)).last_day.moved).toBe(1)
+	await it.publish(1, 'Hello', false)
+	await it.handlers.scheduled(null, it.env)
+	expect((await told(it)).last_day.moved).toBe(2)
+})
+
+test("a read Storyblok can't make sense of isn't taken for it refusing the space", async () => {
+	const it = worker()
+	await it.get('stories/about')
+	it.state.refusing = 422
+	expect((await it.get('stories?per_page=1000')).status).toBe(422)
+	expect((await told(it)).last_day).toEqual({ miss: 1, invalid: 1 })
+	expect(await told(it, '')).toContain('Working normally')
+})
+
+test("a refusal that's over is said to be, not that Storyblok is still refusing", async () => {
+	const it = worker()
+	await it.get('stories/about')
+	const hour = Math.floor(Date.now() / 3_600_000)
+	const refused = (ago: number) =>
+		it.db.db.query('INSERT INTO counts VALUES (?, ?, ?, ?)').run(String(SPACE), hour - ago, 'stale', 1)
+	refused(5)
+	expect(await told(it, '')).toContain('Storyblok refused this space earlier')
+	refused(1)
+	expect(await told(it, '')).toContain('Storyblok is refusing this space')
+})
+
+test("a page's reads are counted together, in one write for each kind of answer", async () => {
+	const { ask, env, db } = worker()
+	let writes = 0
+	const counting = {
+		...env,
+		DB: { ...db, prepare: (sql: string) => (sql.includes('INTO counts') && writes++, db.prepare(sql)) }
+	} as unknown as Env
+	const handlers = serving(ask, 20)
+	const work: Array<Promise<unknown>> = []
+	for (let at = 0; at < 6; at++)
+		await handlers.fetch(new Request(`https://reads.test/v2/cdn/stories/about?token=${TOKEN}`), counting, {
+			waitUntil: each => void work.push(each)
+		})
+	await Promise.all(work)
+	expect([work.length, writes]).toEqual([1, 2])
+	expect((await told({ handlers, env })).last_day).toEqual({ miss: 1, hit: 5 })
+	expect((await told({ handlers, env })).name).toBe('Test space')
 })

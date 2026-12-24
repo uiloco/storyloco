@@ -1,5 +1,6 @@
 // Secrets (set once):
 //   PURGE_KEY  what Storyblok's webhook sends as ?key=, so only it can make answers stale
+//   STATS_KEY  what /stats is opened with: it only reads, so its address can be shared
 // Vars:
 //   SPACES     the ids of the spaces this serves, comma-separated; any other is refused
 {

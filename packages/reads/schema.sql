@@ -10,6 +10,10 @@ CREATE TABLE IF NOT EXISTS spaces (
 	epoch INTEGER NOT NULL DEFAULT 0
 );
 
+-- What Storyblok calls a space, for the stats page. A table of its own, so running this file
+-- over a database made before it adds it: a column added to `spaces` above would not be
+CREATE TABLE IF NOT EXISTS names (space TEXT PRIMARY KEY, name TEXT NOT NULL);
+
 -- Storyblok's answer to one read, as it sent it
 CREATE TABLE IF NOT EXISTS entries (
 	key TEXT PRIMARY KEY,
@@ -30,3 +34,12 @@ CREATE TABLE IF NOT EXISTS tags (
 	PRIMARY KEY (space, tag, key)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS tags_key ON tags (key);
+
+-- What happened for a space each hour: how reads were answered, webhooks taken, publishes found
+CREATE TABLE IF NOT EXISTS counts (
+	space TEXT NOT NULL,
+	hour INTEGER NOT NULL,
+	what TEXT NOT NULL,
+	n INTEGER NOT NULL,
+	PRIMARY KEY (space, hour, what)
+) WITHOUT ROWID;

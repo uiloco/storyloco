@@ -20,6 +20,7 @@
  */
 import { type Known, asked, languages_of, nowhere, slugs_from } from '../vite/src/lib/absent'
 import { published, tags_of } from '../vite/src/lib/reads'
+import { type Seen, type Tally, page } from './stats'
 
 type Statement = {
 	bind(...values: Array<unknown>): Statement
@@ -35,6 +36,8 @@ export type Env = {
 	DB: Database
 	/** What the webhook sends as `?key=` */
 	PURGE_KEY?: string
+	/** What `/stats` is asked with: a key that only reads, so its address can be shared */
+	STATS_KEY?: string
 	/** The ids of the spaces served, comma-separated */
 	SPACES?: string
 	/** Where Storyblok is, for a test */
@@ -115,7 +118,8 @@ async function space_of(env: Env, token: string, ask: typeof fetch) {
 	if (known) return known.space
 	const answer = await ask(`${origin(env)}/v2/cdn/spaces/me?token=${encodeURIComponent(token)}`)
 	if (!answer.ok) return
-	const id = ((await answer.json()) as { space?: { id?: unknown } }).space?.id
+	const said = ((await answer.json()) as { space?: { id?: unknown; name?: unknown } }).space
+	const id = said?.id
 	if (typeof id !== 'number' && typeof id !== 'string') return
 	const space = String(id)
 	// only a token of a space served here is remembered
@@ -124,7 +128,18 @@ async function space_of(env: Env, token: string, ask: typeof fetch) {
 		env.DB.prepare('INSERT OR IGNORE INTO tokens (token, space) VALUES (?, ?)').bind(token, space),
 		env.DB.prepare('INSERT OR IGNORE INTO spaces (id, token) VALUES (?, ?)').bind(space, token)
 	])
+	await named(env, space, said?.name)
 	return space
+}
+
+/** What Storyblok calls a space, kept for the stats page. Never throws: it's only a name */
+async function named(env: Env, space: string, name: unknown) {
+	if (typeof name !== 'string' || !name) return
+	try {
+		await env.DB.prepare('INSERT OR REPLACE INTO names (space, name) VALUES (?, ?)').bind(space, name).run()
+	} catch (e) {
+		console.error('storyloco-reads: not named', e)
+	}
 }
 
 /** Makes stale every answer of a space the tags reach, or all of them, and counts that it did */
@@ -221,6 +236,9 @@ async function read(
 	}
 	const about = asking.path.replace(/^\/v\d+\//, '')
 	const given = Object.fromEntries(asking.params)
+	// a space known from before names were kept is named the next time it's asked what it is
+	if (about === 'cdn/spaces/me' && answer.status === 200)
+		await named(env, asking.space, (data as { space?: { name?: unknown } } | null)?.space?.name)
 	const tags =
 		answer.status === 404 ? tags_of(about, given, undefined, { status: 404 }) : tags_of(about, given, { data })
 
@@ -233,6 +251,7 @@ async function read(
 		if (space.cv) {
 			// a newer one than was kept, and no webhook said so: everything kept may be older
 			await staled(env, asking.space)
+			await counted(env, asking.space, 'moved')
 			epoch++
 		}
 		// only while nothing's gone stale meanwhile, when the one seen may already be an old one
@@ -279,6 +298,85 @@ async function known(env: Env, from: Read, ask: typeof fetch): Promise<Known | u
 	}
 }
 
+/** How long the hourly counts are kept, in milliseconds */
+const COUNTED_FOR = 35 * 24 * 60 * 60 * 1000
+
+const HOUR = 60 * 60 * 1000
+
+/** How long counts are gathered before they're written, in milliseconds: a page's reads come together */
+const GATHERED_FOR = 10_000
+
+/** More of something that happened for a space in an hour. Never throws: it's only a count */
+async function counted(env: Env, space: string, what: string, n = 1, hour = Math.floor(Date.now() / HOUR)) {
+	try {
+		await env.DB.prepare(
+			'INSERT INTO counts (space, hour, what, n) VALUES (?, ?, ?, ?) ON CONFLICT (space, hour, what) DO UPDATE SET n = n + excluded.n'
+		)
+			.bind(space, hour, what, n)
+			.run()
+	} catch (e) {
+		console.error('storyloco-reads: not counted', e)
+	}
+}
+
+/**
+ * What's happened, an hour at a time: how each read was answered, the webhooks taken and the
+ * publishes found by the hourly look, for each space, and what's kept of it now.
+ */
+async function stats(request: Request, env: Env) {
+	const url = new URL(request.url)
+	if (!env.STATS_KEY || !same(url.searchParams.get('key') ?? '', env.STATS_KEY))
+		return new Response('Forbidden', { status: 403 })
+	const now = Math.floor(Date.now() / HOUR)
+	const [{ results: rows }, { results: held }] = await Promise.all([
+		env.DB.prepare('SELECT space, hour, what, n FROM counts WHERE hour > ? ORDER BY hour DESC')
+			.bind(now - 24 * 7)
+			.all<{ space: string; hour: number; what: string; n: number }>(),
+		env.DB.prepare(
+			'SELECT s.id AS space, (SELECT n.name FROM names n WHERE n.space = s.id) AS name, s.cv AS cv, (SELECT count(*) FROM entries e WHERE e.space = s.id) AS kept, (SELECT count(*) FROM entries e WHERE e.space = s.id AND e.stale = 1) AS stale, (SELECT max(stored) FROM entries e WHERE e.space = s.id) AS last FROM spaces s'
+		).all<{
+			space: string
+			name: string | null
+			cv: string | null
+			kept: number
+			stale: number
+			last: number | null
+		}>()
+	])
+	const spaces: Record<string, Seen> = {}
+	for (const each of held)
+		spaces[each.space] = {
+			name: each.name,
+			version: each.cv,
+			kept: each.kept,
+			stale: each.stale,
+			last_asked_storyblok: each.last ? new Date(each.last).toISOString() : null,
+			last_hour: {},
+			last_day: {},
+			last_week: {},
+			hours: []
+		}
+	for (const { space, hour, what, n } of rows) {
+		const of = spaces[space]
+		if (!of) continue
+		const add = (into: Tally) => (into[what] = (into[what] ?? 0) + n)
+		add(of.last_week)
+		if (hour > now - 24) add(of.last_day)
+		if (hour === now) add(of.last_hour)
+		if (hour > now - 48) {
+			const at = new Date(hour * HOUR).toISOString().slice(0, 13) + ':00Z'
+			let row = of.hours.find(each => each.hour === at)
+			if (!row) of.hours.push((row = { hour: at, counts: {} }))
+			row.counts[what] = n
+		}
+	}
+	if (url.searchParams.has('json')) return Response.json({ spaces }, { headers: { 'cache-control': 'no-store' } })
+
+	return new Response(page(spaces), {
+		headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }
+	})
+}
+
 /** A webhook of Storyblok's: what it says changed goes stale */
 async function purged(request: Request, env: Env) {
 	const key = new URL(request.url).searchParams.get('key') ?? ''
@@ -306,6 +404,7 @@ async function purged(request: Request, env: Env) {
 			? published(id, uuid, full_slug)
 			: undefined
 	await staled(env, space, some)
+	await counted(env, space, some ? 'purge some' : 'purge all')
 	return Response.json({ stale: some ? 'some' : 'all' })
 }
 
@@ -326,7 +425,10 @@ async function reconciled(env: Env, ask: typeof fetch) {
 			const to = answer.headers.get('location')
 			const cv = to ? new URL(to, origin(env)).searchParams.get('cv') : null
 			if (!cv || cv === space.cv) continue
-			if (space.cv) await staled(env, space.id)
+			if (space.cv) {
+				await staled(env, space.id)
+				await counted(env, space.id, 'moved')
+			}
 			await env.DB.prepare('UPDATE spaces SET cv = ? WHERE id = ? AND epoch = ?')
 				.bind(cv, space.id, space.epoch + (space.cv ? 1 : 0))
 				.run()
@@ -338,15 +440,55 @@ async function reconciled(env: Env, ask: typeof fetch) {
 		env.DB.prepare(
 			'DELETE FROM tags WHERE key IN (SELECT key FROM entries WHERE status = 404 AND stored < ?)'
 		).bind(Date.now() - MISSING_FOR),
-		env.DB.prepare('DELETE FROM entries WHERE status = 404 AND stored < ?').bind(Date.now() - MISSING_FOR)
+		env.DB.prepare('DELETE FROM entries WHERE status = 404 AND stored < ?').bind(Date.now() - MISSING_FOR),
+		env.DB.prepare('DELETE FROM counts WHERE hour < ?').bind(Math.floor((Date.now() - COUNTED_FOR) / HOUR))
 	])
 }
 
 /** The Worker, asking Storyblok with `ask` */
-export function serving(ask: typeof fetch = (input, init) => fetch(input, init)) {
+export function serving(ask: typeof fetch = (input, init) => fetch(input, init), gather = GATHERED_FOR) {
+	// reads counted and not yet written: a write for each read could spend a day's writes on counts,
+	// and leave none for keeping answers or making them stale
+	const waiting = new Map<string, { space: string; what: string; hour: number; n: number }>()
+	let writing = false
+
+	/** Writes what's been gathered, once more has had time to join it */
+	async function gathered(env: Env) {
+		await new Promise(done => setTimeout(done, gather))
+		const all = [...waiting.values()]
+		waiting.clear()
+		writing = false
+		for (const { space, what, hour, n } of all) await counted(env, space, what, n, hour)
+	}
+
 	return {
-		async fetch(request: Request, env: Env): Promise<Response> {
+		async fetch(
+			request: Request,
+			env: Env,
+			context?: { waitUntil?: (work: Promise<unknown>) => void }
+		): Promise<Response> {
 			const url = new URL(request.url)
+			/** Counts how a read was answered, without keeping its answer waiting where a host allows */
+			const noted = async (space: string | undefined, answer: Response) => {
+				const said = answer.headers.get(SAID)
+				if (space === undefined || !said) return answer
+				// a read Storyblok couldn't make sense of is the asker's mistake, not a refusal of the space
+				const what = said === 'refused' && (answer.status === 400 || answer.status === 422) ? 'invalid' : said
+				if (!context?.waitUntil) {
+					await counted(env, space, what)
+					return answer
+				}
+				const hour = Math.floor(Date.now() / HOUR)
+				const key = `${space} ${hour} ${what}`
+				const so_far = waiting.get(key)
+				if (so_far) so_far.n++
+				else waiting.set(key, { space, what, hour, n: 1 })
+				if (!writing) {
+					writing = true
+					context.waitUntil(gathered(env))
+				}
+				return answer
+			}
 			if (request.method === 'OPTIONS')
 				return new Response(null, {
 					status: 204,
@@ -361,14 +503,16 @@ export function serving(ask: typeof fetch = (input, init) => fetch(input, init))
 				return request.method === 'POST'
 					? purged(request, env)
 					: new Response('Method Not Allowed', { status: 405 })
+			if (url.pathname === '/stats' && request.method === 'GET') return stats(request, env)
 
 			const token = url.searchParams.get('token')
 			// only reads of Storyblok's Content Delivery API, by a token, are anything to this
 			if (request.method !== 'GET' || !/^\/v\d+\/cdn\//.test(url.pathname) || !token)
 				return new Response('Not Found', { status: 404 })
 
+			let space: string | undefined
 			try {
-				const space = await space_of(env, token, ask)
+				space = await space_of(env, token, ask)
 				if (space !== undefined && !serves(env, space))
 					return new Response("This space isn't served here", { status: 403 })
 				// a draft, a release, or a token Storyblok doesn't know: not kept, and its to answer
@@ -376,7 +520,7 @@ export function serving(ask: typeof fetch = (input, init) => fetch(input, init))
 					space !== undefined &&
 					(url.searchParams.get('version') ?? 'published') === 'published' &&
 					!url.searchParams.get('from_release')
-				if (!kept) return await passed(request, env, ask)
+				if (!kept || space === undefined) return await noted(space, await passed(request, env, ask))
 
 				const asking: Read = { space, token, path: url.pathname, params: url.searchParams }
 				const about = url.pathname.replace(/^\/v\d+\//, '')
@@ -385,17 +529,20 @@ export function serving(ask: typeof fetch = (input, init) => fetch(input, init))
 					// a slug with no published story is answered here, as Storyblok would
 					const tree = await known(env, asking, ask).catch(() => undefined)
 					if (tree && nowhere(tree, wanted))
-						return answered(
-							{
-								status: 404,
-								headers: JSON.stringify({ 'content-type': 'application/json; charset=utf-8' }),
-								body: NOT_FOUND
-							},
-							'absent'
+						return noted(
+							space,
+							answered(
+								{
+									status: 404,
+									headers: JSON.stringify({ 'content-type': 'application/json; charset=utf-8' }),
+									body: NOT_FOUND
+								},
+								'absent'
+							)
 						)
 				}
 				const { entry, how } = await read(env, asking, ask)
-				return answered(entry, how)
+				return noted(space, answered(entry, how))
 			} catch (e) {
 				// whatever went wrong here, Storyblok can still be asked
 				console.error('storyloco-reads', e)
