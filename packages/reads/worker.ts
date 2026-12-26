@@ -49,6 +49,22 @@ export const SAID = 'x-storyloco-reads'
 /** The version of the space's content an answer is right for, said in a header; 0 when it's not known */
 export const AT = 'x-storyloco-version'
 
+/**
+ * How long after a publish its version goes unsaid, in milliseconds. A second publish can be in
+ * the version learned after a first, with its webhook still on its way: what's kept is from before
+ * it, and a server that kept that for the version would go on giving it once the webhook had come
+ */
+const SETTLING = 60_000
+
+/** Whether every webhook of a version, which is the time of its publish in seconds, has had time to come */
+const settled = (cv: string) => Date.now() - Number(cv) * 1000 > SETTLING
+
+/**
+ * What Storyblok's SDK goes by for how many reads to send a second. Untold, it holds itself to
+ * Storyblok's own limits, six long lists a second among them, and pages wait their turn
+ */
+const POLICY = '"concurrent-requests";q=1000'
+
 /** The largest answer kept, in bytes: a row holds two million, its headers and key among them */
 const LARGEST = 1_900_000
 
@@ -68,7 +84,7 @@ const NOT_FOUND = JSON.stringify(['This record could not be found'])
 
 const CORS = {
 	'access-control-allow-origin': '*',
-	'access-control-expose-headers': 'total, per-page, x-storyloco-reads, x-storyloco-version'
+	'access-control-expose-headers': 'total, per-page, x-ratelimit-policy, x-storyloco-reads, x-storyloco-version'
 }
 
 /** `cv` is the version of its space as it was when the answer was looked up */
@@ -107,9 +123,10 @@ const answered = (entry: Pick<Entry, 'status' | 'headers' | 'body'>, how: string
 		headers: {
 			...(JSON.parse(entry.headers) as Record<string, string>),
 			...CORS,
+			'x-ratelimit-policy': POLICY,
 			[SAID]: how,
 			// what the body says is the version it was read at, which a publish of something else leaves
-			[AT]: cv || '0'
+			[AT]: cv && settled(cv) ? cv : '0'
 		}
 	})
 

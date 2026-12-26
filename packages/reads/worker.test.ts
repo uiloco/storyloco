@@ -491,3 +491,29 @@ test("a server's memory in front of it shows a publish once the version's been a
 		expect(out).toBe(before)
 	}
 })
+
+test("a publish whose webhook is late isn't hidden by one learned of before it", async () => {
+	const { handlers, env, state, get, publish, purge } = worker()
+	state.cv = Math.floor(Date.now() / 1000) - 2
+	const read = remembering((input, init) => handlers.fetch(new Request(input, init), env))
+	const title = async (cv: number) =>
+		(
+			await (
+				await read(`https://reads.test/v2/cdn/stories/about?version=published&cv=${cv}&token=${TOKEN}`)
+			).json()
+		).story.content.title
+	await get('stories/about?version=published')
+	await publish(1, 'New home')
+	await publish(2, 'New about', false)
+	const cv = (await get(`${LEARN}1`)).body.cv
+	expect(await title(cv)).toBe('About')
+	await purge({ action: 'published', story_id: 2, story_uuid: 'u-2', full_slug: 'about' })
+	expect((await get(`${LEARN}2`)).body.cv).toBe(cv)
+	expect(await title(cv)).toBe('New about')
+})
+
+test("it tells Storyblok's SDK it needn't hold itself to Storyblok's limits", async () => {
+	const { get } = worker()
+	const { headers } = await get('stories/about?version=published')
+	expect(headers.get('x-ratelimit-policy')).toContain('q=1000')
+})
