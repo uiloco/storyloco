@@ -46,6 +46,8 @@ export type Env = {
 
 /** How an answer came about, said in a header */
 export const SAID = 'x-storyloco-reads'
+/** The version of the space's content an answer is right for, said in a header; 0 when it's not known */
+export const AT = 'x-storyloco-version'
 
 /** The largest answer kept, in bytes: a row holds two million, its headers and key among them */
 const LARGEST = 1_900_000
@@ -66,10 +68,18 @@ const NOT_FOUND = JSON.stringify(['This record could not be found'])
 
 const CORS = {
 	'access-control-allow-origin': '*',
-	'access-control-expose-headers': 'total, per-page'
+	'access-control-expose-headers': 'total, per-page, x-storyloco-reads, x-storyloco-version'
 }
 
-type Entry = { status: number; headers: string; body: string; stale: number; stored: number }
+/** `cv` is the version of its space as it was when the answer was looked up */
+type Entry = {
+	status: number
+	headers: string
+	body: string
+	stale: number
+	stored: number
+	cv: string | null
+}
 type Space = { id: string; token: string; cv: string | null; epoch: number }
 
 const origin = (env: Env) => env.ORIGIN ?? 'https://api.storyblok.com'
@@ -91,10 +101,16 @@ const same = (a: string, b: string) => {
 	return differ === 0
 }
 
-const answered = (entry: Pick<Entry, 'status' | 'headers' | 'body'>, how: string) =>
+const answered = (entry: Pick<Entry, 'status' | 'headers' | 'body'>, how: string, cv?: string | null) =>
 	new Response(entry.body, {
 		status: entry.status,
-		headers: { ...(JSON.parse(entry.headers) as Record<string, string>), ...CORS, [SAID]: how }
+		headers: {
+			...(JSON.parse(entry.headers) as Record<string, string>),
+			...CORS,
+			[SAID]: how,
+			// what the body says is the version it was read at, which a publish of something else leaves
+			[AT]: cv || '0'
+		}
 	})
 
 /** A request sent on to Storyblok as it came, and its answer back as it is */
@@ -169,7 +185,11 @@ const key_of = (read: Read) => {
 }
 
 const kept_at = (env: Env, key: string) =>
-	env.DB.prepare('SELECT status, headers, body, stale, stored FROM entries WHERE key = ?')
+	// with the version, in one look: apart, a publish between the two could give an answer from
+	// before it the version after
+	env.DB.prepare(
+		'SELECT e.status, e.headers, e.body, e.stale, e.stored, s.cv FROM entries e LEFT JOIN spaces s ON s.id = e.space WHERE e.key = ?'
+	)
 		.bind(key)
 		.first<Entry>()
 
@@ -183,10 +203,10 @@ async function read(
 	asking: Read,
 	ask: typeof fetch,
 	found?: Entry | null
-): Promise<{ entry: Pick<Entry, 'status' | 'headers' | 'body'>; how: string }> {
+): Promise<{ entry: Pick<Entry, 'status' | 'headers' | 'body'>; how: string; cv?: string | null }> {
 	const key = await key_of(asking)
 	const kept = found === undefined ? await kept_at(env, key) : found
-	if (kept && !kept.stale) return { entry: kept, how: 'hit' }
+	if (kept && !kept.stale) return { entry: kept, how: 'hit', cv: kept.cv }
 
 	const space = await env.DB.prepare('SELECT id, token, cv, epoch FROM spaces WHERE id = ?')
 		.bind(asking.space)
@@ -280,7 +300,11 @@ async function read(
 			JSON.stringify(tags)
 		)
 	])
-	return { entry, how: 'miss' }
+	// said only when nothing went stale while it was read: it may be from before
+	const now = await env.DB.prepare('SELECT cv, epoch FROM spaces WHERE id = ?')
+		.bind(asking.space)
+		.first<Pick<Space, 'cv' | 'epoch'>>()
+	return { entry, how: 'miss', cv: now?.epoch === epoch ? now.cv : null }
 }
 
 /** What's known of which slugs have a published story, from the space's own kept answers */
@@ -413,6 +437,50 @@ async function purged(request: Request, env: Env) {
 	return Response.json({ stale: some ? 'some' : 'all' })
 }
 
+/** The version Storyblok is at: sent without one, it sends a read on to the newest. It counts the read */
+async function newest(env: Env, token: string, ask: typeof fetch) {
+	const answer = await ask(
+		`${origin(env)}/v2/cdn/links?version=published&per_page=1&token=${encodeURIComponent(token)}`,
+		{ redirect: 'manual' }
+	)
+	const to = answer.headers.get('location')
+	return to ? new URL(to, origin(env)).searchParams.get('cv') : null
+}
+
+/**
+ * What the version is, which storyloco's servers ask with a read of one datasource entry and a
+ * parameter no cache has seen. A kept answer would name the version it was read at, so it's
+ * answered with the one everything kept here is right for, and asked of Storyblok after a publish.
+ */
+async function version(env: Env, asking: Read, ask: typeof fetch) {
+	const space = await env.DB.prepare('SELECT id, token, cv, epoch FROM spaces WHERE id = ?')
+		.bind(asking.space)
+		.first<Space>()
+	let cv = space?.cv ?? null
+	if (space && !cv) {
+		const found = await newest(env, asking.token, ask).catch(() => null)
+		if (found) {
+			await env.DB.prepare('UPDATE spaces SET cv = ? WHERE id = ? AND epoch = ?')
+				.bind(found, space.id, space.epoch)
+				.run()
+			// what the space is at now: not the one found, had something gone stale meanwhile
+			const now = await env.DB.prepare('SELECT cv FROM spaces WHERE id = ?')
+				.bind(space.id)
+				.first<Pick<Space, 'cv'>>()
+			cv = now?.cv ?? null
+		}
+	}
+	return answered(
+		{
+			status: 200,
+			headers: JSON.stringify({ 'content-type': 'application/json; charset=utf-8' }),
+			body: JSON.stringify({ datasource_entries: [], ...(cv && { cv: Number(cv) }) })
+		},
+		space?.cv ? 'hit' : 'miss',
+		cv
+	)
+}
+
 /**
  * Hourly: a publish no webhook told of is found by the version having moved, and every answer
  * of that space goes stale. One read of Storyblok a space, which it counts.
@@ -422,13 +490,7 @@ async function reconciled(env: Env, ask: typeof fetch) {
 	for (const space of results) {
 		if (!serves(env, space.id)) continue
 		try {
-			// sent without a version, Storyblok sends the read on to the newest
-			const answer = await ask(
-				`${origin(env)}/v2/cdn/links?version=published&per_page=1&token=${encodeURIComponent(space.token)}`,
-				{ redirect: 'manual' }
-			)
-			const to = answer.headers.get('location')
-			const cv = to ? new URL(to, origin(env)).searchParams.get('cv') : null
+			const cv = await newest(env, space.token, ask)
 			if (!cv || cv === space.cv) continue
 			if (space.cv) {
 				await staled(env, space.id)
@@ -535,6 +597,12 @@ export function serving(ask: typeof fetch = (input, init) => fetch(input, init),
 
 				const asking: Read = { space, token, path: url.pathname, params: url.searchParams }
 				const about = url.pathname.replace(/^\/v\d+\//, '')
+				if (
+					about === 'cdn/datasource_entries' &&
+					url.searchParams.has('at') &&
+					!url.searchParams.get('datasource')
+				)
+					return noted(space, await version(env, asking, ask))
 				const wanted = asked(about, Object.fromEntries(url.searchParams))
 				// looked for before the link tree is: a story kept and not stale is still published, as one
 				// that stops being makes everything stale, and it's one trip to the database, not four
@@ -555,8 +623,8 @@ export function serving(ask: typeof fetch = (input, init) => fetch(input, init),
 							)
 						)
 				}
-				const { entry, how } = await read(env, asking, ask, found)
-				return noted(space, answered(entry, how))
+				const { entry, how, cv } = await read(env, asking, ask, found)
+				return noted(space, answered(entry, how, cv))
 			} catch (e) {
 				// whatever went wrong here, Storyblok can still be asked
 				console.error('storyloco-reads', e)

@@ -2,7 +2,8 @@
 import { Database as Sqlite } from 'bun:sqlite'
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
-import { type Env, SAID, serving } from './worker'
+import { remembering } from '../vite/src/lib/memory'
+import { AT, type Env, SAID, serving } from './worker'
 
 const SPACE = 77
 const TOKEN = 'public-token'
@@ -420,4 +421,73 @@ test('a story kept is answered in one trip to the database, once its token is kn
 	env.DB.prepare = sql => (trips.push(sql), prepare(sql))
 	expect((await get('stories/about?version=published')).how).toBe('hit')
 	expect(trips.filter(sql => !sql.includes('counts'))).toHaveLength(1)
+})
+
+const LEARN = 'datasource_entries?version=published&per_page=1&at='
+
+test('asked what the version is, it says the one everything kept is right for', async () => {
+	const { get, publish, state } = worker()
+	await get('stories/about?version=published')
+	expect((await get(`${LEARN}1`)).body.cv).toBe(1000)
+	const before = state.asked.length
+	expect((await get(`${LEARN}2`)).how).toBe('hit')
+	expect(state.asked).toHaveLength(before)
+	// a publish of something else: the answer kept still names the version it was read at
+	await publish(1, 'New home')
+	expect((await get(`${LEARN}3`)).body.cv).toBe(1001)
+	const about = await get('stories/about?version=published')
+	expect([about.how, about.body.cv, about.headers.get(AT)]).toEqual(['hit', 1000, '1001'])
+})
+
+test("after a publish, no version's said until one's been learned", async () => {
+	const { get, publish, state } = worker()
+	await get('stories/about?version=published')
+	await publish(1, 'New home')
+	expect((await get('stories/about?version=published')).headers.get(AT)).toBe('0')
+	state.refusing = 429
+	const asked = await get(`${LEARN}1`)
+	expect([asked.status, asked.body.cv]).toEqual([200, undefined])
+	expect((await get('stories/about?version=published')).headers.get(AT)).toBe('0')
+})
+
+test('an answer read while something was published names no version', async () => {
+	const { env, purge, state, ask } = worker()
+	await serving(ask).fetch(new Request(`https://reads.test/v2/cdn/spaces/me?token=${TOKEN}`), env)
+	const slow = (async (input: RequestInfo | URL, init?: RequestInit) => {
+		const answer = await ask(input, init)
+		if (String(input).includes('stories/about')) {
+			state.cv++
+			await purge({ action: 'published', story_id: 2, full_slug: 'about' })
+		}
+		return answer
+	}) as typeof fetch
+	const answer = await serving(slow).fetch(
+		new Request(`https://reads.test/v2/cdn/stories/about?version=published&token=${TOKEN}`),
+		env
+	)
+	expect([answer.status, answer.headers.get(AT)]).toEqual([200, '0'])
+})
+
+test("a server's memory in front of it shows a publish once the version's been asked for", async () => {
+	const { handlers, env, publish } = worker()
+	let out = 0
+	const read = remembering((input, init) => (out++, handlers.fetch(new Request(input, init), env)))
+	const learn = async () =>
+		(await (await read(`https://reads.test/v2/cdn/${LEARN}${out}&token=${TOKEN}`)).json()).cv as number
+	const title = async (slug: string, cv: number) =>
+		(
+			await (
+				await read(`https://reads.test/v2/cdn/stories/${slug}?version=published&cv=${cv}&token=${TOKEN}`)
+			).json()
+		).story.content.title
+	await title('home', await learn())
+	let cv = await learn()
+	for (let time = 0; time < 3; time++) {
+		await publish(1, `Home ${time}`)
+		cv = await learn()
+		expect([await title('home', cv), await title('about', cv)]).toEqual([`Home ${time}`, 'About'])
+		const before = out
+		expect([await title('home', cv), await title('about', cv)]).toEqual([`Home ${time}`, 'About'])
+		expect(out).toBe(before)
+	}
 })

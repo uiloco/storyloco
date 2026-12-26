@@ -951,6 +951,14 @@ above is then passed on to the Worker before any page is purged, so one rendered
 what's new. The Worker serves only the spaces named in its `SPACES`, and looks at each one's
 version hourly for a publish it wasn't told of.
 
+**What every page reads is asked for once.** A layout, its menus and the blocks pages share are
+the same for all of them, so a server keeps the published answers it's had in its memory, up to
+24MB, and renders the next page with them. They're for the content version they were read at,
+which a server looks up every few seconds, so a publish shows as soon as it did before. Drafts,
+releases, searches and missing pages are never kept. It's on by default in Svelte;
+`new StoryblokClient({ memory: false })` turns it off. Next.js has a data cache of its own, which
+pages are purged by, and is left to it.
+
 **One webhook for the space.** Storyblok plans count webhooks, so this one can stand in for moxy's
 too. Add `&moxy=<key>` to its address, the key from the address of the webhook the Redirects tool
 made (`UI Loco Redirects`), and point that webhook here rather than adding another. A story's
