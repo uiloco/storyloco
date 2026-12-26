@@ -16,7 +16,7 @@
  * once a space is past its allowance, the last answer is served. The site stays up as it was.
  *
  * A site reads through it with `new StoryblokClient({ api: { endpoint: "https://<here>/v2" } })`.
- * Drafts, releases and anything that isn't a read pass straight through.
+ * Drafts, releases, searches and anything that isn't a read pass straight through.
  */
 import { type Known, asked, languages_of, nowhere, slugs_from } from '../vite/src/lib/absent'
 import { published, tags_of } from '../vite/src/lib/reads'
@@ -47,8 +47,8 @@ export type Env = {
 /** How an answer came about, said in a header */
 export const SAID = 'x-storyloco-reads'
 
-/** The largest answer kept, in characters: a row holds two million bytes */
-const LARGEST = 600_000
+/** The largest answer kept, in bytes: a row holds two million, its headers and key among them */
+const LARGEST = 1_900_000
 
 /** What a read is told apart by is everything it asks but these */
 const UNKEYED = new Set(['token', 'cv', 'at'])
@@ -168,19 +168,24 @@ const key_of = (read: Read) => {
 	return hashed(`${read.space}\n${read.path}\n${new URLSearchParams(kept)}`)
 }
 
+const kept_at = (env: Env, key: string) =>
+	env.DB.prepare('SELECT status, headers, body, stale, stored FROM entries WHERE key = ?')
+		.bind(key)
+		.first<Entry>()
+
 /**
  * One read, answered from what's kept or asked of Storyblok and kept. `how` says which; a
  * refusal of Storyblok's is answered with what was kept, however stale, when anything was.
+ * `found` is what's kept, or `null` for nothing, when that's been looked up already.
  */
 async function read(
 	env: Env,
 	asking: Read,
-	ask: typeof fetch
+	ask: typeof fetch,
+	found?: Entry | null
 ): Promise<{ entry: Pick<Entry, 'status' | 'headers' | 'body'>; how: string }> {
 	const key = await key_of(asking)
-	const kept = await env.DB.prepare('SELECT status, headers, body, stale, stored FROM entries WHERE key = ?')
-		.bind(key)
-		.first<Entry>()
+	const kept = found === undefined ? await kept_at(env, key) : found
 	if (kept && !kept.stale) return { entry: kept, how: 'hit' }
 
 	const space = await env.DB.prepare('SELECT id, token, cv, epoch FROM spaces WHERE id = ?')
@@ -260,19 +265,19 @@ async function read(
 			.run()
 	}
 
-	if (body.length > LARGEST) return { entry, how: 'miss' }
+	if (new TextEncoder().encode(body).length > LARGEST) return { entry, how: 'miss' }
 	await env.DB.batch([
 		// stale already when something went stale while it was being read: it may be from before
 		env.DB.prepare(
 			'INSERT OR REPLACE INTO entries (key, space, status, headers, body, stale, stored) VALUES (?1, ?2, ?3, ?4, ?5, (SELECT epoch != ?6 FROM spaces WHERE id = ?2), ?7)'
 		).bind(key, asking.space, entry.status, entry.headers, body, epoch, Date.now()),
 		env.DB.prepare('DELETE FROM tags WHERE key = ?').bind(key),
-		...tags.map(tag =>
-			env.DB.prepare('INSERT OR IGNORE INTO tags (space, tag, key) VALUES (?, ?, ?)').bind(
-				asking.space,
-				tag,
-				key
-			)
+		// one statement however many there are: a list of whole stories has hundreds, and what one
+		// request may ask of the database is limited
+		env.DB.prepare('INSERT OR IGNORE INTO tags (space, tag, key) SELECT ?1, value, ?2 FROM json_each(?3)').bind(
+			asking.space,
+			key,
+			JSON.stringify(tags)
 		)
 	])
 	return { entry, how: 'miss' }
@@ -451,6 +456,8 @@ export function serving(ask: typeof fetch = (input, init) => fetch(input, init),
 	// and leave none for keeping answers or making them stale
 	const waiting = new Map<string, { space: string; what: string; hour: number; n: number }>()
 	let writing = false
+	// which space a token reads never changes, so it's looked up once and not for every read
+	const spaces = new Map<string, string>()
 
 	/** Writes what's been gathered, once more has had time to join it */
 	async function gathered(env: Env) {
@@ -512,20 +519,27 @@ export function serving(ask: typeof fetch = (input, init) => fetch(input, init),
 
 			let space: string | undefined
 			try {
-				space = await space_of(env, token, ask)
+				space = spaces.get(token) ?? (await space_of(env, token, ask))
 				if (space !== undefined && !serves(env, space))
 					return new Response("This space isn't served here", { status: 403 })
-				// a draft, a release, or a token Storyblok doesn't know: not kept, and its to answer
+				// only a token of a space served here: there's no end of the others
+				if (space !== undefined) spaces.set(token, space)
+				// a draft, a release, or a token Storyblok doesn't know: not kept, and its to answer.
+				// Nor is a search, which is whatever a visitor typed: there's no end of them to keep
 				const kept =
 					space !== undefined &&
 					(url.searchParams.get('version') ?? 'published') === 'published' &&
-					!url.searchParams.get('from_release')
+					!url.searchParams.get('from_release') &&
+					!url.searchParams.get('search_term')
 				if (!kept || space === undefined) return await noted(space, await passed(request, env, ask))
 
 				const asking: Read = { space, token, path: url.pathname, params: url.searchParams }
 				const about = url.pathname.replace(/^\/v\d+\//, '')
 				const wanted = asked(about, Object.fromEntries(url.searchParams))
-				if (wanted) {
+				// looked for before the link tree is: a story kept and not stale is still published, as one
+				// that stops being makes everything stale, and it's one trip to the database, not four
+				const found = await kept_at(env, await key_of(asking))
+				if (wanted && !(found?.status === 200 && !found.stale)) {
 					// a slug with no published story is answered here, as Storyblok would
 					const tree = await known(env, asking, ask).catch(() => undefined)
 					if (tree && nowhere(tree, wanted))
@@ -541,7 +555,7 @@ export function serving(ask: typeof fetch = (input, init) => fetch(input, init),
 							)
 						)
 				}
-				const { entry, how } = await read(env, asking, ask)
+				const { entry, how } = await read(env, asking, ask, found)
 				return noted(space, answered(entry, how))
 			} catch (e) {
 				// whatever went wrong here, Storyblok can still be asked
