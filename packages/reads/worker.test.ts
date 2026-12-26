@@ -14,6 +14,7 @@ const STATS_KEY = 'stats-key'
 function d1() {
 	const db = new Sqlite(':memory:')
 	db.exec(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'))
+	let queue: Promise<unknown> = Promise.resolve()
 	const statement = (sql: string, values: Array<unknown> = []) => ({
 		bind: (...given: Array<unknown>) => statement(sql, given),
 		first: async () => db.query(sql).get(...(values as [])) ?? null,
@@ -23,15 +24,23 @@ function d1() {
 	return {
 		db,
 		prepare: (sql: string) => statement(sql),
-		batch: async (statements: Array<{ run: () => Promise<unknown> }>) => {
-			db.exec('BEGIN')
-			for (const each of statements) await each.run()
-			db.exec('COMMIT')
-		}
+		// one at a time, as D1 takes them
+		batch: (statements: Array<{ run: () => Promise<unknown> }>) =>
+			(queue = queue.then(async () => {
+				db.exec('BEGIN')
+				for (const each of statements) await each.run()
+				db.exec('COMMIT')
+			}))
 	}
 }
 
-type Story = { id: number; uuid: string; full_slug: string; content: Record<string, unknown> }
+type Story = {
+	id: number
+	uuid: string
+	full_slug: string
+	content: Record<string, unknown>
+	published_at?: string
+}
 
 /** Storyblok: a space of stories at a cache version, counting what reaches it */
 function storyblok() {
@@ -82,7 +91,12 @@ function storyblok() {
 			)
 		if (path === 'stories') {
 			const under = url.searchParams.get('starts_with') ?? ''
-			const stories = state.stories.filter(story => story.full_slug.startsWith(under))
+			const since = url.searchParams.get('published_at_gt')
+			const stories = state.stories.filter(
+				story =>
+					story.full_slug.startsWith(under) &&
+					(!since || Date.parse(story.published_at ?? '1970-01-01') > Date.parse(since))
+			)
 			return at({ stories, cv: state.cv, rels: [], links: [] }, { total: String(stories.length) })
 		}
 		const story = state.stories.find(each => `stories/${each.full_slug}` === path)
@@ -122,6 +136,7 @@ function worker() {
 		const story = sb.state.stories.find(each => each.id === id)!
 		story.content = { ...story.content, title }
 		sb.state.cv++
+		story.published_at = new Date(sb.state.cv * 1000 + 100).toISOString()
 		if (told)
 			await purge({
 				action: 'published',
@@ -190,7 +205,7 @@ test('a publish no webhook told of is seen by the version having moved', async (
 	expect((await get('stories/about')).body.story.content.title).toBe('About')
 	await handlers.scheduled(null, env)
 	expect((await get('stories/about')).body.story.content.title).toBe('About us')
-	expect((await get('stories/home')).how).toBe('miss')
+	expect((await get('stories/home')).how).toBe('hit')
 
 	// and by a read that Storyblok answers at a newer version than was kept
 	await publish(1, 'Welcome', false)
@@ -335,10 +350,10 @@ test('a publish no webhook told of is counted, whether a read or the hourly look
 	await it.get('stories/about')
 	await it.publish(1, 'Welcome', false)
 	await it.get('stories/news/one')
-	expect((await told(it)).last_day.moved).toBe(1)
+	expect((await told(it)).last_day['moved some']).toBe(1)
 	await it.publish(1, 'Hello', false)
 	await it.handlers.scheduled(null, it.env)
-	expect((await told(it)).last_day.moved).toBe(2)
+	expect((await told(it)).last_day['moved some']).toBe(2)
 })
 
 test("a read Storyblok can't make sense of isn't taken for it refusing the space", async () => {
@@ -516,4 +531,110 @@ test("it tells Storyblok's SDK it needn't hold itself to Storyblok's limits", as
 	const { get } = worker()
 	const { headers } = await get('stories/about?version=published')
 	expect(headers.get('x-ratelimit-policy')).toContain('q=1000')
+})
+
+/** Reads a page of each kind, so there's something kept that a change could reach */
+const filled = async ({ get }: Pick<ReturnType<typeof worker>, 'get'>) => {
+	for (const path of [
+		'stories/about',
+		'stories/home',
+		'stories?starts_with=news/',
+		'datasource_entries?datasource=x'
+	])
+		await get(path)
+}
+const hows = async ({ get }: Pick<ReturnType<typeof worker>, 'get'>) => [
+	(await get('stories/about')).how,
+	(await get('stories/home')).how,
+	(await get('stories?starts_with=news/')).how
+]
+
+test('a draft that was saved leaves what was published as it is', async () => {
+	const it = worker()
+	await filled(it)
+	it.state.cv++
+	await it.handlers.scheduled(null, it.env)
+	expect(await hows(it)).toEqual(['hit', 'hit', 'hit'])
+	expect((await it.get('stories/about')).headers.get(AT)).toBe(String(it.state.cv))
+	expect((await told(it)).last_day).toMatchObject({ 'moved some': 1 })
+
+	// noticed by a read as well
+	it.state.cv++
+	await it.get('stories?starts_with=zz/')
+	expect(await hows(it)).toEqual(['hit', 'hit', 'hit'])
+	expect((await told(it)).last_day.moved).toBeUndefined()
+})
+
+test("a publish seen ahead of its webhook refreshes what it changed, and the webhook's still heard", async () => {
+	const it = worker()
+	await filled(it)
+	await it.publish(2, 'About us', false)
+	await it.get('stories?starts_with=zz/')
+	expect(await hows(it)).toEqual(['miss', 'hit', 'hit'])
+	expect((await it.get('stories/about')).body.story.content.title).toBe('About us')
+	await it.purge({ action: 'published', story_id: 2, story_uuid: 'u-2', full_slug: 'about' })
+	expect(await hows(it)).toEqual(['miss', 'hit', 'hit'])
+})
+
+test('a page of reads that all notice a move look into it once', async () => {
+	const it = worker()
+	await filled(it)
+	it.state.cv++
+	const before = it.state.asked.length
+	await Promise.all(['aa/', 'bb/', 'cc/', 'dd/'].map(each => it.get(`stories?starts_with=${each}`)))
+	expect(it.state.asked.slice(before).filter(each => each === 'links')).toHaveLength(1)
+	expect(await hows(it)).toEqual(['hit', 'hit', 'hit'])
+	expect((await told(it)).last_day['moved some']).toBe(1)
+})
+
+test("what can't be told apart refreshes everything", async () => {
+	const changes: Record<string, (it: ReturnType<typeof worker>) => unknown> = {
+		'an unpublish': ({ state }) => state.stories.splice(2, 1),
+		'a story moved': ({ state }) => (state.stories[2].full_slug = 'old/one'),
+		'a story published where it was moved to': ({ state }) =>
+			Object.assign(state.stories[2], {
+				full_slug: 'old/one',
+				published_at: new Date((state.cv + 1) * 1000).toISOString()
+			}),
+		'one that appeared and was published before': ({ state }) =>
+			state.stories.push({ id: 9, uuid: 'u-9', full_slug: 'nine', content: {} }),
+		'no link tree kept': ({ env }) =>
+			env.DB.prepare('DELETE FROM entries WHERE body LIKE \'{"links"%\'').bind().run()
+	}
+	for (const [name, change] of Object.entries(changes)) {
+		const it = worker()
+		await filled(it)
+		await change(it)
+		it.state.cv++
+		await it.handlers.scheduled(null, it.env)
+		expect([name, (await it.get('stories/about')).how]).toEqual([name, 'miss'])
+		expect([name, (await told(it)).last_day.moved]).toEqual([name, 1])
+	}
+})
+
+test('a new story that was published reaches the lists it joins, and no other page', async () => {
+	const it = worker()
+	await filled(it)
+	it.state.cv++
+	it.state.stories.push({
+		id: 9,
+		uuid: 'u-9',
+		full_slug: 'news/nine',
+		content: {},
+		published_at: new Date(it.state.cv * 1000 + 100).toISOString()
+	})
+	await it.handlers.scheduled(null, it.env)
+	expect(await hows(it)).toEqual(['hit', 'hit', 'miss'])
+	expect((await it.get('stories/news/nine')).status).toBe(200)
+})
+
+test("an answer from before the version that's kept isn't taken for a newer one", async () => {
+	const it = worker()
+	await filled(it)
+	it.state.cv--
+	expect((await it.get('stories/news/one')).headers.get(AT)).toBe('0')
+	expect(await hows(it)).toEqual(['hit', 'hit', 'hit'])
+	it.state.cv++
+	expect((await it.get('stories/news/one')).how).toBe('miss')
+	expect((await it.get('stories/about')).headers.get(AT)).toBe(String(it.state.cv))
 })

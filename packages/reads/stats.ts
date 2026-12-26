@@ -215,7 +215,7 @@ function space(id: string, of: Seen, now: number) {
 			count(told + found),
 			told + found === 1 ? 'change received from Storyblok' : 'changes received from Storyblok',
 			found
-				? `${many(found, 'was', 'were')} only noticed by the cache's own check, which means Storyblok's webhook did not reach the cache. Worth a look.`
+				? `${many(found, 'was', 'were')} found by the cache's own check, which could not tell what had changed and refreshed everything. Now and then is normal. If it keeps happening, check that Storyblok's webhook is reaching the cache.`
 				: (day['purge all'] ?? 0)
 					? `${many(day['purge some'] ?? 0, 'publish', 'publishes')} refreshed only the pages affected. ${many(day['purge all'] ?? 0, 'other change')} (a move, an unpublish, a datasource) refreshed everything.`
 					: 'A publish refreshes only the answers that story appears in.'
