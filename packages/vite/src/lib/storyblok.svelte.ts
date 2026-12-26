@@ -296,13 +296,12 @@ export class StoryblokClient {
 		}
 
 		// `Block` renders from `components`; the API client is this client's own
-		const { fetch: own, endpoint } = this.#api_options
+		const { fetch: own } = this.#api_options
+		const current = () => this.#client?.cacheVersion()
 		this.#client = new Api({
-			// the SDK holds itself to Storyblok's limits, six long lists a second among them, which
-			// isn't who's asked when there's an endpoint: a few pages at once would wait their turn
-			...(endpoint && { rateLimit: 1000 }),
 			...this.#api_options,
-			...(this.#memory && typeof window === "undefined" && { fetch: remembering(own) }),
+			...(this.#memory &&
+				typeof window === "undefined" && { fetch: remembering(own, { current }) }),
 			accessToken: this.#api_options.accessToken || this.#access_token,
 		})
 	}

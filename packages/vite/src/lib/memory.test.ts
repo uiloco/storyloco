@@ -124,7 +124,7 @@ test("Storyblok's own answer that names no version is taken for the one it was a
 
 test("the least lately used go when there's no more room, and all within the hour", async () => {
 	let time = 0
-	const { read, state } = memory(undefined, { most: 70, now: () => time })
+	const { read, state } = memory(undefined, { most: 800, now: () => time })
 	await read("a", { cv: 10 })
 	await read("b", { cv: 10 })
 	await read("a", { cv: 10 })
@@ -136,4 +136,36 @@ test("the least lately used go when there's no more room, and all within the hou
 	time = 60 * 60 * 1000
 	await read("b", { cv: 10 })
 	expect(state.asked).toHaveLength(5)
+})
+
+test("a draft read with another token first doesn't stop answers being kept", async () => {
+	const { read, state } = memory()
+	await read("a", { version: "draft", token: "preview" })
+	await read("a", { cv: 10 })
+	await read("a", { cv: 10 })
+	expect(state.asked).toHaveLength(2)
+})
+
+test("a version of the caller's own isn't taken for the content's", async () => {
+	const { read, state } = memory(undefined, { current: () => 10 })
+	await read("a", { cv: 10 })
+	await read("a", { cv: 1_700_000_000_000 })
+	expect(state.asked).toHaveLength(2)
+	expect((await read("a", { cv: 10 })).data.cv).toBe(10)
+	expect(state.asked).toHaveLength(2)
+})
+
+test("a read sent to learn the version isn't told an old one by a cache that can't say", async () => {
+	const { read, state } = memory({ cached: true })
+	await read("a", { cv: 10 })
+	state.cv = 0
+	expect((await read("a")).data.cv).toBeUndefined()
+})
+
+test("what an answer's address takes counts toward the room there is", async () => {
+	const { read, state } = memory(undefined, { most: 2000 })
+	await read("a", { cv: 10 })
+	await read("b", { cv: 10, by_uuids: "x".repeat(1500) })
+	await read("a", { cv: 10 })
+	expect(state.asked).toEqual(["a", "b", "a"])
 })

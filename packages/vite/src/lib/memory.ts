@@ -22,8 +22,11 @@ const MOST = 24_000_000
 /** How long an answer is kept, in milliseconds, whatever the version: what goes wrong is over by then */
 const FOR = 60 * 60 * 1000
 
-type Kept = { body: string; headers: Array<[string, string]>; stored: number }
+type Kept = { body: string; headers: Array<[string, string]>; stored: number; size: number }
 type Fetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>
+
+/** What keeping an answer takes beside its text, about: small ones would otherwise count for nothing */
+const EACH = 200
 
 /** `data` with the version it's to be taken for, as the SDK goes by the one an answer names */
 function given({ body, headers }: Pick<Kept, "body" | "headers">, version: number) {
@@ -41,7 +44,16 @@ function given({ body, headers }: Pick<Kept, "body" | "headers">, version: numbe
 
 export function remembering(
 	ask: Fetch = (input, init) => fetch(input, init),
-	{ most = MOST, now = () => Date.now() }: { most?: number; now?: () => number } = {}
+	{
+		most = MOST,
+		now = () => Date.now(),
+		current = () => Infinity,
+	}: {
+		most?: number
+		now?: () => number
+		/** The version the client reads at now: one newer than that was put on a read by its caller */
+		current?: () => number | undefined
+	} = {}
 ): typeof fetch {
 	/** The newest version heard of. What's kept is all of it, and goes when there's a newer one */
 	let at = 0
@@ -50,7 +62,7 @@ export function remembering(
 	const kept = new Map<string, Kept>()
 
 	const forget = (key: string) => {
-		size -= kept.get(key)?.body.length ?? 0
+		size -= kept.get(key)?.size ?? 0
 		kept.delete(key)
 	}
 	const heard = (version: number) => {
@@ -68,17 +80,21 @@ export function remembering(
 			(init?.method ?? "GET").toUpperCase() !== "GET" ||
 			input instanceof Request ||
 			!token ||
-			(mine ??= token) !== token ||
 			params.get("version") !== "published" ||
 			params.has("from_release") ||
 			// what a visitor typed: there's no end of them
 			params.has("search_term") ||
 			// a server asking what the version is, which nothing kept can say
-			params.has("at")
+			params.has("at") ||
+			// the last asked, so only a read that could be kept says whose content this is
+			(mine ??= token) !== token
 		)
 			return ask(input, init)
 
 		const asked = Number(params.get("cv")) || 0
+		// a version of the caller's own, the time say, isn't one the content has been at: taken for
+		// one, it would be newer than every version to come, and nothing would be kept again
+		if (asked > (current() ?? 0)) return ask(input, init)
 		heard(asked)
 		params.delete("cv")
 		params.sort()
@@ -114,17 +130,26 @@ export function remembering(
 		}
 		heard(version)
 
-		if (version && version === at && body.length <= most) {
+		// all of it: a visitor can ask for any number of lists with nothing in them, whose addresses
+		// are longer than their answers
+		const takes =
+			EACH +
+			key.length +
+			body.length +
+			headers.reduce((sum, [a, b]) => sum + a.length + b.length, 0)
+		if (version && version === at && takes <= most) {
 			forget(key)
-			kept.set(key, { body, headers, stored: now() })
-			size += body.length
+			kept.set(key, { body, headers, stored: now(), size: takes })
+			size += takes
 			for (const oldest of kept.keys()) {
 				if (size <= most) break
 				forget(oldest)
 			}
 		}
-		// never back to a version older than one heard of, which a kept answer may well name
-		return given({ body, headers }, at)
+		// never back to a version older than one heard of, which a kept answer may well name. A read
+		// sent to learn the version, answered by what can't say it, says none: the one heard of may
+		// be from before a publish, and would be shared as the current one
+		return given({ body, headers }, asked || version ? at : 0)
 	}
 	return remembered as typeof fetch
 }
