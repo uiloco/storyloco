@@ -19,7 +19,7 @@
  * Drafts, releases, searches and anything that isn't a read pass straight through.
  */
 import { type Known, asked, languages_of, nowhere, slugs_from } from '../vite/src/lib/absent'
-import { published, tags_of } from '../vite/src/lib/reads'
+import { ANY, published, tags_of } from '../vite/src/lib/reads'
 import { type Seen, type Tally, page } from './stats'
 
 type Statement = {
@@ -289,11 +289,12 @@ async function read(
 		(answer.url ? new URL(answer.url).searchParams.get('cv') : null) ??
 		(typeof (data as { cv?: unknown })?.cv === 'number' ? String((data as { cv: number }).cv) : null)
 	let epoch = space?.epoch ?? 0
-	if (space && seen && seen !== space.cv) {
+	// one from before the version kept, from a part of Storyblok that hadn't heard: not to be gone by
+	const behind = !!space?.cv && !!seen && Number(seen) < Number(space.cv)
+	if (space && seen && seen !== space.cv && !behind) {
 		if (space.cv) {
-			// a newer one than was kept, and no webhook said so: everything kept may be older
-			await staled(env, asking.space)
-			await counted(env, asking.space, 'moved')
+			// a newer one than was kept, and no webhook has said so
+			await moved(env, space, space.cv, seen, ask)
 			epoch++
 		}
 		// only while nothing's gone stale meanwhile, when the one seen may already be an old one
@@ -307,7 +308,7 @@ async function read(
 		// stale already when something went stale while it was being read: it may be from before
 		env.DB.prepare(
 			'INSERT OR REPLACE INTO entries (key, space, status, headers, body, stale, stored) VALUES (?1, ?2, ?3, ?4, ?5, (SELECT epoch != ?6 FROM spaces WHERE id = ?2), ?7)'
-		).bind(key, asking.space, entry.status, entry.headers, body, epoch, Date.now()),
+		).bind(key, asking.space, entry.status, entry.headers, body, behind ? -1 : epoch, Date.now()),
 		env.DB.prepare('DELETE FROM tags WHERE key = ?').bind(key),
 		// one statement however many there are: a list of whole stories has hundreds, and what one
 		// request may ask of the database is limited
@@ -321,7 +322,87 @@ async function read(
 	const now = await env.DB.prepare('SELECT cv, epoch FROM spaces WHERE id = ?')
 		.bind(asking.space)
 		.first<Pick<Space, 'cv' | 'epoch'>>()
-	return { entry, how: 'miss', cv: now?.epoch === epoch ? now.cv : null }
+	return { entry, how: 'miss', cv: now?.epoch === epoch && !behind ? now.cv : null }
+}
+
+/** The link tree as it's asked for here, a page at a time */
+const tree_page = (page: number) => ({ version: 'published', per_page: '1000', page: String(page) })
+
+/**
+ * The tags of what changed between two versions of a space, or nothing when that can't be told
+ * and anything may have. A version moves for more than a publish: for a draft that's saved too,
+ * which no webhook tells of and which changes nothing kept here.
+ *
+ * Storyblok says which stories were published since. That leaves what was unpublished, deleted,
+ * moved or renamed, which the link tree shows beside the one kept; and datasources, which say
+ * nothing of when they changed: the few answers made of them are always among the tags.
+ */
+async function changed(env: Env, space: Space, from: string, to: string, ask: typeof fetch) {
+	const get = async (path: string, params: Record<string, string>) => {
+		const answer = await ask(
+			`${origin(env)}/v2/cdn/${path}?${new URLSearchParams({ ...params, cv: to, token: space.token })}`
+		)
+		if (!answer.ok) throw new Error(`${path} answered ${answer.status}`)
+		return { data: (await answer.json()) as Record<string, unknown>, total: Number(answer.headers.get('total')) }
+	}
+	const since = new Date(Number(from) * 1000)
+	if (Number.isNaN(since.getTime())) return
+	const { data, total } = await get('stories', {
+		version: 'published',
+		published_at_gt: since.toISOString(),
+		excluding_fields: 'body,content',
+		per_page: '100'
+	})
+	const stories = data.stories as Array<{ id: number; uuid: string; full_slug: string }> | undefined
+	if (!Array.isArray(stories) || !(total <= stories.length)) return
+	const said = new Set(stories.map(({ uuid }) => uuid))
+
+	type Links = Record<string, { slug?: unknown }>
+	const before: Links = {}
+	const now: Links = {}
+	for (let page = 1, pages = 1; page <= pages; page++) {
+		if (page > PAGES) return
+		const params = tree_page(page)
+		const key = await key_of({
+			space: space.id,
+			token: space.token,
+			path: '/v2/cdn/links',
+			params: new URLSearchParams(params)
+		})
+		const [kept, fresh] = await Promise.all([kept_at(env, key), get('links', params)])
+		if (kept?.status !== 200 || !(fresh.total >= 0)) return
+		const had = Number((JSON.parse(kept.headers) as Record<string, string>).total)
+		pages = Math.max(1, Math.ceil(fresh.total / 1000), Math.ceil(had / 1000))
+		Object.assign(before, (JSON.parse(kept.body) as { links?: Links }).links)
+		Object.assign(now, fresh.data.links as Links | undefined)
+	}
+	for (const uuid of new Set([...Object.keys(before), ...Object.keys(now)])) {
+		const [was, is] = [before[uuid], now[uuid]]
+		if (JSON.stringify(was) === JSON.stringify(is)) continue
+		// one that was published accounts for its own link, as long as it's still where it was
+		if (!said.has(uuid) || !is || (was && was.slug !== is.slug)) return
+	}
+	return [...new Set([ANY, ...stories.flatMap(({ id, uuid, full_slug }) => published(id, uuid, full_slug))])]
+}
+
+/** Moves being looked into, by space and version: a page's reads all notice one together */
+const moving = new Map<string, Promise<void>>()
+
+/**
+ * A space is at a newer version than what's kept, and no webhook has said why: what changed goes
+ * stale, or everything when that can't be told. The webhook may only be on its way.
+ */
+function moved(env: Env, space: Space, from: string, to: string, ask: typeof fetch) {
+	const name = `${space.id} ${space.epoch} ${to}`
+	const work =
+		moving.get(name) ??
+		(async () => {
+			const tags = await changed(env, space, from, to, ask).catch(() => undefined)
+			await staled(env, space.id, tags)
+			await counted(env, space.id, tags ? 'moved some' : 'moved')
+		})().finally(() => moving.delete(name))
+	moving.set(name, work)
+	return work
 }
 
 /** What's known of which slugs have a published story, from the space's own kept answers */
@@ -332,11 +413,7 @@ async function known(env: Env, from: Read, ask: typeof fetch): Promise<Known | u
 	if (space.entry.status !== 200) return
 	const slugs = new Set<string>()
 	for (let page = 1; page <= PAGES; page++) {
-		const { entry } = await one('/v2/cdn/links', {
-			version: 'published',
-			per_page: '1000',
-			page: String(page)
-		})
+		const { entry } = await one('/v2/cdn/links', tree_page(page))
 		if (entry.status !== 200 || !slugs_from(JSON.parse(entry.body), slugs)) return
 		const total = Number((JSON.parse(entry.headers) as Record<string, string>).total)
 		if (!(total >= 0)) return
@@ -499,8 +576,8 @@ async function version(env: Env, asking: Read, ask: typeof fetch) {
 }
 
 /**
- * Hourly: a publish no webhook told of is found by the version having moved, and every answer
- * of that space goes stale. One read of Storyblok a space, which it counts.
+ * Hourly: a publish no webhook told of is found by the version having moved, and what it changed
+ * goes stale. One read of Storyblok a space, which it counts, and a few more when it has moved.
  */
 async function reconciled(env: Env, ask: typeof fetch) {
 	const { results } = await env.DB.prepare('SELECT id, token, cv, epoch FROM spaces').all<Space>()
@@ -508,11 +585,8 @@ async function reconciled(env: Env, ask: typeof fetch) {
 		if (!serves(env, space.id)) continue
 		try {
 			const cv = await newest(env, space.token, ask)
-			if (!cv || cv === space.cv) continue
-			if (space.cv) {
-				await staled(env, space.id)
-				await counted(env, space.id, 'moved')
-			}
+			if (!cv || (space.cv && Number(cv) <= Number(space.cv))) continue
+			if (space.cv) await moved(env, space, space.cv, cv, ask)
 			await env.DB.prepare('UPDATE spaces SET cv = ? WHERE id = ? AND epoch = ?')
 				.bind(cv, space.id, space.epoch + (space.cv ? 1 : 0))
 				.run()

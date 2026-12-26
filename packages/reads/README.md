@@ -9,7 +9,10 @@ space only the reads it changed, and a space past its allowance goes on being se
   a release, not kept) or `refused` (Storyblok refused and nothing was kept).
 - `POST /purge?key=<PURGE_KEY>` takes Storyblok's webhook. A story's publish makes stale the
   answers that story reaches; anything else makes all of the space's stale.
-- Hourly, each space's cache version is looked at, for a publish no webhook told of.
+- Hourly, each space's cache version is looked at, for a publish no webhook told of. A version also
+  moves when a draft is saved, or just ahead of a publish's webhook, so the Worker asks Storyblok
+  what was published since and whether the link tree changed, and refreshes only that. When it
+  can't tell, it refreshes everything.
 
 ## Setting up
 
