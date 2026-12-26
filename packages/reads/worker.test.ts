@@ -379,3 +379,45 @@ test("a page's reads are counted together, in one write for each kind of answer"
 	expect((await told({ handlers, env })).last_day).toEqual({ miss: 1, hit: 5 })
 	expect((await told({ handlers, env })).name).toBe('Test space')
 })
+
+test("a search passes through, and nothing's kept of it", async () => {
+	const { get, env, state } = worker()
+	for (let time = 0; time < 2; time++)
+		expect((await get('stories?version=published&search_term=cable')).how).toBe('pass')
+	expect(state.asked.filter(each => each.startsWith('stories'))).toHaveLength(2)
+	expect(await env.DB.prepare('SELECT count(*) AS n FROM entries').bind().first()).toEqual({ n: 0 })
+})
+
+test('a list of whole stories is kept up to what a row holds, and no larger', async () => {
+	const { get, state } = worker()
+	state.stories[2].content.body = 'é'.repeat(700_000)
+	await get('stories/news/one?version=published')
+	expect((await get('stories/news/one?version=published')).how).toBe('hit')
+	// under the limit in characters, over it in bytes
+	state.stories[1].content.body = 'é'.repeat(1_000_000)
+	await get('stories/about?version=published')
+	expect((await get('stories/about?version=published')).how).toBe('miss')
+})
+
+test('a long list of picked stories is reached by each of them', async () => {
+	const { get, publish, state, db } = worker()
+	for (let id = 10; id < 260; id++)
+		state.stories.push({ id, uuid: `u-${id}`, full_slug: `many/${id}`, content: { component: 'page' } })
+	const picked = `stories?version=published&by_uuids=${state.stories.map(({ uuid }) => uuid).join(',')}`
+	await get(picked)
+	const { n } = db.db.query('SELECT count(*) AS n FROM tags').get() as { n: number }
+	expect(n).toBeGreaterThanOrEqual(250)
+	expect((await get(picked)).how).toBe('hit')
+	await publish(259, 'New')
+	expect((await get(picked)).how).toBe('miss')
+})
+
+test('a story kept is answered in one trip to the database, once its token is known', async () => {
+	const { get, env } = worker()
+	await get('stories/about?version=published')
+	const trips: Array<string> = []
+	const prepare = env.DB.prepare.bind(env.DB)
+	env.DB.prepare = sql => (trips.push(sql), prepare(sql))
+	expect((await get('stories/about?version=published')).how).toBe('hit')
+	expect(trips.filter(sql => !sql.includes('counts'))).toHaveLength(1)
+})
