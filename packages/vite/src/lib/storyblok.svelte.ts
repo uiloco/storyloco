@@ -8,6 +8,7 @@ import { in_place, track } from "./editor/client.js"
 import Block from "./block.svelte"
 import { reading } from "./reads.js"
 import { NOT_FOUND, absent } from "./absent.js"
+import { remembering } from "./memory.js"
 import { learning, rechecked } from "./recheck.js"
 
 // what a site reads and links with, the same in `storyloco/react`
@@ -87,6 +88,12 @@ export interface ClientOptions {
 	 * such addresses are a crawler's guesses.
 	 */
 	missing?: boolean
+	/**
+	 * `false` to have a server ask for everything every time. By default it keeps published
+	 * answers in memory for as long as the content version stays the same, so what every page
+	 * reads, its layout and shared blocks, is asked for once and not for each.
+	 */
+	memory?: boolean
 }
 
 /** Shapes the body of a 404 (missing story) or 500 (anything else Storyblok threw) */
@@ -148,6 +155,8 @@ export class StoryblokClient {
 	}
 	/** Passed to `storyblok-js-client` */
 	#api_options: ISbConfig
+	/** Whether a server keeps what it reads; see `ClientOptions.memory` */
+	#memory: boolean
 	/** This client's own `storyblok-js-client`, made by `init` */
 	#client: API | undefined
 	/** Map of component import functions */
@@ -247,10 +256,12 @@ export class StoryblokClient {
 		aliases = {},
 		error = default_error,
 		missing,
+		memory = true,
 	}: ClientOptions) {
 		this.#access_token = token
 		this.#api_options = api
 		if (missing === false) this.#missing = undefined
+		this.#memory = memory
 		this.#component_imports = components
 		this.relations = relations
 		this.aliases = aliases
@@ -285,8 +296,13 @@ export class StoryblokClient {
 		}
 
 		// `Block` renders from `components`; the API client is this client's own
+		const { fetch: own, endpoint } = this.#api_options
 		this.#client = new Api({
+			// the SDK holds itself to Storyblok's limits, six long lists a second among them, which
+			// isn't who's asked when there's an endpoint: a few pages at once would wait their turn
+			...(endpoint && { rateLimit: 1000 }),
 			...this.#api_options,
+			...(this.#memory && typeof window === "undefined" && { fetch: remembering(own) }),
 			accessToken: this.#api_options.accessToken || this.#access_token,
 		})
 	}
