@@ -77,6 +77,9 @@ const NAMED = 80
 /** The most pages of links read to know which slugs have a story, a thousand to a page */
 const PAGES = 5
 
+/** How long a version that moved is looked into, in milliseconds, before everything's refreshed instead */
+const LOOKING = 10_000
+
 /** How long a "not found" Storyblok gave is kept, in milliseconds, before it's cleared out */
 const MISSING_FOR = 7 * 24 * 60 * 60 * 1000
 
@@ -193,7 +196,14 @@ async function staled(env: Env, space: string, tags?: Array<string>) {
 	await env.DB.batch(statements)
 }
 
-type Read = { space: string; token: string; path: string; params: URLSearchParams }
+type Read = {
+	space: string
+	token: string
+	path: string
+	params: URLSearchParams
+	/** Has the host finish work other reads may be waiting on, though this one's asker has gone */
+	lasting?: (work: Promise<unknown>) => void
+}
 
 const key_of = (read: Read) => {
 	const kept = [...read.params].filter(([name]) => !UNKEYED.has(name))
@@ -294,7 +304,9 @@ async function read(
 	if (space && seen && seen !== space.cv && !behind) {
 		if (space.cv) {
 			// a newer one than was kept, and no webhook has said so
-			await moved(env, space, space.cv, seen, ask)
+			const looked = moved(env, space, space.cv, seen, ask)
+			asking.lasting?.(looked.catch(() => {}))
+			await looked
 			epoch++
 		}
 		// only while nothing's gone stale meanwhile, when the one seen may already be an old one
@@ -336,16 +348,26 @@ const tree_page = (page: number) => ({ version: 'published', per_page: '1000', p
  * Storyblok says which stories were published since. That leaves what was unpublished, deleted,
  * moved or renamed, which the link tree shows beside the one kept; and datasources, which say
  * nothing of when they changed: the few answers made of them are always among the tags.
+ *
+ * The tree kept has to be the one from before the move: one gone stale may lack a story that was
+ * published after it and is gone again now. So the tree read here is given too, to keep in its place.
  */
 async function changed(env: Env, space: Space, from: string, to: string, ask: typeof fetch) {
+	// other reads wait on this: it mustn't outlast what a host allows a request once it's answered
+	const signal = AbortSignal.timeout(LOOKING)
 	const get = async (path: string, params: Record<string, string>) => {
 		const answer = await ask(
-			`${origin(env)}/v2/cdn/${path}?${new URLSearchParams({ ...params, cv: to, token: space.token })}`
+			`${origin(env)}/v2/cdn/${path}?${new URLSearchParams({ ...params, cv: to, token: space.token })}`,
+			{ signal }
 		)
 		if (!answer.ok) throw new Error(`${path} answered ${answer.status}`)
-		return { data: (await answer.json()) as Record<string, unknown>, total: Number(answer.headers.get('total')) }
+		const total = answer.headers.get('total')
+		if (total === null) throw new Error(`${path} didn't say how many there are`)
+		const body = await answer.text()
+		return { body, data: JSON.parse(body) as Record<string, unknown>, total: Number(total) }
 	}
-	const since = new Date(Number(from) * 1000)
+	// from a little before: one published just ahead of the version kept may only be in the next
+	const since = new Date(Number(from) * 1000 - SETTLING)
 	if (Number.isNaN(since.getTime())) return
 	const { data, total } = await get('stories', {
 		version: 'published',
@@ -360,6 +382,7 @@ async function changed(env: Env, space: Space, from: string, to: string, ask: ty
 	type Links = Record<string, { slug?: unknown }>
 	const before: Links = {}
 	const now: Links = {}
+	const tree: Array<{ key: string; total: string; body: string }> = []
 	for (let page = 1, pages = 1; page <= pages; page++) {
 		if (page > PAGES) return
 		const params = tree_page(page)
@@ -370,8 +393,10 @@ async function changed(env: Env, space: Space, from: string, to: string, ask: ty
 			params: new URLSearchParams(params)
 		})
 		const [kept, fresh] = await Promise.all([kept_at(env, key), get('links', params)])
-		if (kept?.status !== 200 || !(fresh.total >= 0)) return
+		if (kept?.status !== 200 || kept.stale || !(fresh.total >= 0)) return
 		const had = Number((JSON.parse(kept.headers) as Record<string, string>).total)
+		if (!(had >= 0)) return
+		tree.push({ key, total: String(fresh.total), body: fresh.body })
 		pages = Math.max(1, Math.ceil(fresh.total / 1000), Math.ceil(had / 1000))
 		Object.assign(before, (JSON.parse(kept.body) as { links?: Links }).links)
 		Object.assign(now, fresh.data.links as Links | undefined)
@@ -382,7 +407,10 @@ async function changed(env: Env, space: Space, from: string, to: string, ask: ty
 		// one that was published accounts for its own link, as long as it's still where it was
 		if (!said.has(uuid) || !is || (was && was.slug !== is.slug)) return
 	}
-	return [...new Set([ANY, ...stories.flatMap(({ id, uuid, full_slug }) => published(id, uuid, full_slug))])]
+	const tags = [
+		...new Set([ANY, ...stories.flatMap(({ id, uuid, full_slug }) => published(id, uuid, full_slug))])
+	]
+	return { tags, tree }
 }
 
 /** Moves being looked into, by space and version: a page's reads all notice one together */
@@ -397,9 +425,19 @@ function moved(env: Env, space: Space, from: string, to: string, ask: typeof fet
 	const work =
 		moving.get(name) ??
 		(async () => {
-			const tags = await changed(env, space, from, to, ask).catch(() => undefined)
-			await staled(env, space.id, tags)
-			await counted(env, space.id, tags ? 'moved some' : 'moved')
+			const found = await changed(env, space, from, to, ask).catch(() => undefined)
+			await staled(env, space.id, found?.tags)
+			// the tree as it is now, for the next move to be told by, unless more went stale meanwhile
+			const fits = found?.tree.filter(({ body }) => new TextEncoder().encode(body).length <= LARGEST)
+			if (fits?.length)
+				await env.DB.batch(
+					fits.map(({ key, total, body }) =>
+						env.DB.prepare(
+							"UPDATE entries SET headers = json_set(headers, '$.total', ?1), body = ?2, stale = 0, stored = ?3 WHERE key = ?4 AND (SELECT epoch FROM spaces WHERE id = ?5) = ?6"
+						).bind(total, body, Date.now(), key, space.id, space.epoch + 1)
+					)
+				)
+			await counted(env, space.id, found ? 'moved some' : 'moved')
 		})().finally(() => moving.delete(name))
 	moving.set(name, work)
 	return work
@@ -686,7 +724,13 @@ export function serving(ask: typeof fetch = (input, init) => fetch(input, init),
 					!url.searchParams.get('search_term')
 				if (!kept || space === undefined) return await noted(space, await passed(request, env, ask))
 
-				const asking: Read = { space, token, path: url.pathname, params: url.searchParams }
+				const asking: Read = {
+					space,
+					token,
+					path: url.pathname,
+					params: url.searchParams,
+					lasting: work => context?.waitUntil?.(work)
+				}
 				const about = url.pathname.replace(/^\/v\d+\//, '')
 				if (
 					about === 'cdn/datasource_entries' &&

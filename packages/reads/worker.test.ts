@@ -638,3 +638,65 @@ test("an answer from before the version that's kept isn't taken for a newer one"
 	expect((await it.get('stories/news/one')).how).toBe('miss')
 	expect((await it.get('stories/about')).headers.get(AT)).toBe(String(it.state.cv))
 })
+
+test("a list isn't left with a story that came and went since the link tree was read", async () => {
+	const it = worker()
+	await filled(it)
+	it.state.cv++
+	it.state.stories.push({
+		id: 9,
+		uuid: 'u-9',
+		full_slug: 'news/nine',
+		content: {},
+		published_at: new Date(it.state.cv * 1000).toISOString()
+	})
+	await it.purge({ action: 'published', story_id: 9, story_uuid: 'u-9', full_slug: 'news/nine' })
+	expect((await it.get('stories?starts_with=news/')).body.stories).toHaveLength(2)
+	// unpublished well after, with no webhook, and the tree kept is still the one from before it
+	it.state.stories.pop()
+	it.state.cv += 1000
+	await it.handlers.scheduled(null, it.env)
+	expect((await it.get('stories?starts_with=news/')).body.stories).toHaveLength(1)
+})
+
+test('a story published just before the version kept, and in the next one, is refreshed', async () => {
+	const it = worker()
+	await filled(it)
+	const about = it.state.stories[1]
+	about.content = { ...about.content, title: 'About us' }
+	about.published_at = new Date(it.state.cv * 1000 - 500).toISOString()
+	it.state.cv++
+	await it.handlers.scheduled(null, it.env)
+	expect((await it.get('stories/about')).body.story.content.title).toBe('About us')
+})
+
+test("an answer that doesn't say how many there are isn't taken for all of them", async () => {
+	for (const path of ['stories', 'links']) {
+		const sb = storyblok()
+		const it = worker()
+		await filled(it)
+		it.state.cv++
+		sb.state.cv = it.state.cv
+		const untold = serving((async (input: RequestInfo | URL, init?: RequestInit) => {
+			const answer = await sb.ask(input, init)
+			if (new URL(String(input)).pathname.endsWith(`/cdn/${path}`)) answer.headers.delete('total')
+			return answer
+		}) as typeof fetch)
+		await untold.scheduled(null, it.env)
+		expect([path, (await told(it)).last_day.moved]).toEqual([path, 1])
+	}
+})
+
+test('looking into a move outlasts the read that noticed it', async () => {
+	const it = worker()
+	await filled(it)
+	it.state.cv++
+	const held: Array<Promise<unknown>> = []
+	await it.handlers.fetch(
+		new Request(`https://reads.test/v2/cdn/stories?starts_with=zz/&token=${TOKEN}`),
+		it.env,
+		{ waitUntil: work => void held.push(work) }
+	)
+	// the look into it, beside the counts
+	expect(held).toHaveLength(2)
+})
